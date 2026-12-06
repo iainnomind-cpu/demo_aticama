@@ -62,7 +62,7 @@ export default function LotesPage() {
       <div className="px-4 sm:px-8 pt-4 flex flex-wrap items-center gap-2">
         {perfil?.rol !== 'operacion' && (
           <div className="flex rounded-lg bg-white shadow-sm p-0.5 mr-2" role="group" aria-label="Tipo de lote">
-            {[['producto', 'Producto terminado'], ['insumo', 'Intermedios']].map(([k, t]) => (
+            {[['producto', 'Producto terminado'], ['insumo', 'Insumos e intermedios']].map(([k, t]) => (
               <button key={k} type="button" aria-pressed={articulo === k} onClick={() => { setArticulo(k); setSel(null) }}
                 className={`px-3 py-1.5 rounded-md text-sm ${articulo === k ? 'bg-gray-900 text-white' : 'text-gray-600'}`}>{t}</button>
             ))}
@@ -82,15 +82,15 @@ export default function LotesPage() {
               <p className="p-8 text-center text-sm text-gray-400">Cargando…</p>
             ) : lotes.length === 0 ? (
               <p className="p-8 text-center text-sm text-gray-400">
-                {filtro ? 'No hay lotes con este filtro.' : 'Todavía no hay lotes. Se crean solos al registrar una producción.'}
+                {filtro ? 'No hay lotes con este filtro.' : 'Todavía no hay lotes. Se crean solos al registrar una producción o al recibir una compra.'}
               </p>
             ) : (
               <table className="min-w-full text-sm">
                 <thead>
                   <tr className="text-left text-xs text-gray-400 uppercase tracking-wide border-b border-gray-100">
                     <th className="px-4 py-3">Lote</th>
-                    <th className="px-4 py-3">{articulo === 'producto' ? 'Producto' : 'Intermedio'}</th>
-                    <th className="px-4 py-3">Producido</th>
+                    <th className="px-4 py-3">{articulo === 'producto' ? 'Producto' : 'Insumo'}</th>
+                    <th className="px-4 py-3">{articulo === 'producto' ? 'Producido' : 'Entró'}</th>
                     <th className="px-4 py-3">Caduca</th>
                     <th className="px-4 py-3 text-right">En almacén</th>
                     {verRuta && articulo === 'producto' && <th className="px-4 py-3 text-right">En ruta</th>}
@@ -169,13 +169,23 @@ function Trazabilidad({ lote, onCerrar, onBaja }) {
         <div>
           <p className="font-mono text-sm font-semibold text-gray-900">{lote.codigo}</p>
           <p className="text-sm text-gray-600">{lote.nombre}</p>
-          <p className="text-xs text-gray-400">Producido {fecha(lote.fecha_produccion)} · caduca {fecha(lote.caduca_en)}</p>
+          <p className="text-xs text-gray-400">{t?.compra ? 'Llegó' : 'Producido'} {fecha(lote.fecha_produccion)} · caduca {fecha(lote.caduca_en)}</p>
         </div>
         <button type="button" onClick={onCerrar} className="btn-icon" aria-label="Cerrar trazabilidad">✕</button>
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
       {!t ? !error && <p className="text-sm text-gray-400">Cargando…</p> : (
         <>
+          {t.compra ? (
+          <section>
+            <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">De dónde vino</h3>
+            <div className="text-sm text-gray-700 space-y-1">
+              <p>Compra #{t.compra.folio} a <strong>{t.compra.proveedor}</strong></p>
+              <p className="text-xs text-gray-500">{[fecha(t.compra.fecha), t.compra.factura && `nota ${t.compra.factura}`, t.compra.recibio && `recibió ${t.compra.recibio}`, t.compra.forma_pago === 'credito' ? 'a crédito' : 'de contado'].filter(Boolean).join(' · ')}</p>
+              <p className="text-xs text-gray-500">${Number(t.compra.precio_unitario).toLocaleString('es-MX', { minimumFractionDigits: 2 })} por {lote.unidad}</p>
+            </div>
+          </section>
+          ) : (
           <section>
             <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Cómo se hizo</h3>
             {p ? (
@@ -198,6 +208,7 @@ function Trazabilidad({ lote, onCerrar, onBaja }) {
               </ul>
             )}
           </section>
+          )}
 
           {lote.articulo === 'insumo' ? (
             <section>

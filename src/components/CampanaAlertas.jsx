@@ -6,12 +6,15 @@ import { api } from '../services/apiClient'
 const CADA_MS = 2 * 60 * 1000 // revisa existencias cada 2 minutos
 const VISTAS_KEY = 'alertas_vistas'
 
-const clave = a => `${a.tipo}:${a.id}:${a.agotado || a.caducado ? 0 : 1}`
-const urgente = a => a.agotado || a.caducado
+const clave = a => `${a.tipo}:${a.id}:${a.agotado || a.caducado || a.vencido ? 0 : 1}`
+const urgente = a => a.agotado || a.caducado || (a.tipo === 'pago' && a.dias <= 0)
 const cuando = d => d < 0 ? `caducó hace ${-d} ${-d === 1 ? 'día' : 'días'}` : d === 0 ? 'caduca hoy' : `caduca en ${d} ${d === 1 ? 'día' : 'días'}`
 // Texto corto de cada alerta para la lista y el aviso
+const cuandoPago = d => d < 0 ? `venció hace ${-d} ${-d === 1 ? 'día' : 'días'}` : d === 0 ? 'vence hoy' : `vence en ${d} ${d === 1 ? 'día' : 'días'}`
+const pesos = n => '$' + Number(n).toLocaleString('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 function resumen(a) {
   if (a.tipo === 'lote') return `lote ${a.lote} ${cuando(a.dias)}`
+  if (a.tipo === 'pago') return `pago de ${pesos(a.monto)} ${cuandoPago(a.dias)}`
   return a.agotado ? 'agotado' : `quedan ${fmt(a.stock_actual)} ${a.unidad}`
 }
 
@@ -68,7 +71,7 @@ export default function CampanaAlertas({ empresaActiva }) {
   function ir(a) {
     marcarVistas()
     setAbierta(false)
-    navigate(a.tipo === 'lote' ? '/lotes' : a.tipo === 'insumo' ? '/insumos' : '/productos')
+    navigate({ lote: '/lotes', pago: '/proveedores', insumo: '/insumos' }[a.tipo] ?? '/productos')
   }
 
   const agotados = alertas.filter(urgente).length
@@ -79,7 +82,7 @@ export default function CampanaAlertas({ empresaActiva }) {
         <button
           type="button"
           onClick={() => { setAbierta(v => !v); marcarVistas() }}
-          aria-label={alertas.length ? `${alertas.length} alertas de existencias y caducidad` : 'Sin alertas de existencias'}
+          aria-label={alertas.length ? `${alertas.length} avisos de existencias, caducidad y pagos` : 'Sin avisos'}
           aria-expanded={abierta}
           className="relative w-9 h-9 flex items-center justify-center rounded-lg text-white/60 hover:text-white hover:bg-white/5 transition-colors"
         >
@@ -96,11 +99,11 @@ export default function CampanaAlertas({ empresaActiva }) {
         {abierta && (
           <div className="absolute left-0 top-11 z-50 w-80 bg-white rounded-xl shadow-xl border border-gray-100 overflow-hidden">
             <div className="px-4 py-3 border-b border-gray-100">
-              <p className="text-sm font-semibold text-gray-900">Existencias y caducidades</p>
-              <p className="text-xs text-gray-400">En su mínimo o con lotes por caducar</p>
+              <p className="text-sm font-semibold text-gray-900">Avisos</p>
+              <p className="text-xs text-gray-400">Existencias en su mínimo, lotes por caducar y pagos por vencer</p>
             </div>
             {alertas.length === 0 ? (
-              <p className="px-4 py-8 text-center text-sm text-gray-400">Todo en orden. Nada en su mínimo ni por caducar.</p>
+              <p className="px-4 py-8 text-center text-sm text-gray-400">Todo en orden. Nada en su mínimo, por caducar ni por pagar.</p>
             ) : (
               <ul className="max-h-80 overflow-y-auto divide-y divide-gray-50">
                 {alertas.map(a => (
@@ -110,10 +113,15 @@ export default function CampanaAlertas({ empresaActiva }) {
                       <span className="min-w-0 flex-1">
                         <span className="block text-sm text-gray-800 truncate">{a.nombre}</span>
                         <span className="block text-xs text-gray-400">
-                          {a.tipo === 'lote' ? `Lote ${a.lote}` : a.tipo === 'insumo' ? 'Insumo' : 'Producto'}{a.empresa ? ` · ${a.empresa}` : ''}
+                          {a.tipo === 'lote' ? `Lote ${a.lote}` : a.tipo === 'pago' ? `Pago a proveedor · compra #${a.folio}` : a.tipo === 'insumo' ? 'Insumo' : 'Producto'}{a.empresa ? ` · ${a.empresa}` : ''}
                         </span>
                       </span>
-                      {a.tipo === 'lote' ? (
+                      {a.tipo === 'pago' ? (
+                        <span className="text-right flex-shrink-0">
+                          <span className={`block text-sm font-semibold ${a.dias <= 0 ? 'text-red-600' : 'text-amber-600'}`}>{pesos(a.monto)}</span>
+                          <span className="block text-[11px] text-gray-400">{cuandoPago(a.dias)}</span>
+                        </span>
+                      ) : a.tipo === 'lote' ? (
                         <span className="text-right flex-shrink-0">
                           <span className={`block text-sm font-semibold ${a.caducado ? 'text-red-600' : 'text-amber-600'}`}>
                             {a.caducado ? 'Caducado' : a.dias === 0 ? 'Hoy' : `${a.dias} ${a.dias === 1 ? 'día' : 'días'}`}

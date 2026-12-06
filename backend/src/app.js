@@ -13,6 +13,7 @@ import empresasRoutes from './routes/empresas_routes.js'
 import alertasRoutes from './routes/alertas_routes.js'
 import cobranzaRoutes from './routes/cobranza_routes.js'
 import lotesRoutes from './routes/lotes_routes.js'
+import comprasRoutes from './routes/compras_routes.js'
 
 const app = express()
 
@@ -34,6 +35,7 @@ app.use('/api/rutas', rutasRoutes)
 app.use('/api/alertas', alertasRoutes)
 app.use('/api/cobranza', cobranzaRoutes)
 app.use('/api/lotes', lotesRoutes)
+app.use('/api/compras', comprasRoutes)
 app.use('/api/entregas', entregasRoutes)
 app.use('/api/usuarios', usuariosRoutes)
 app.use('/api/empresas', empresasRoutes)

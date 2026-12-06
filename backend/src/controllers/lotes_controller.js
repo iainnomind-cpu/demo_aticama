@@ -6,7 +6,7 @@ const redondear = n => Math.round(Number(n) * 1000) / 1000
 const nombreDe = p => [p?.nombre, p?.presentacion].filter(Boolean).join(' ')
 
 const SELECT_LOTE = `
-  id, codigo, empresa_id, producto_id, insumo_id, produccion_id, fecha_produccion, caduca_en,
+  id, codigo, empresa_id, producto_id, insumo_id, produccion_id, recepcion_id, fecha_produccion, caduca_en,
   cantidad_inicial, cantidad_disponible, notas, created_at,
   productos (nombre, presentacion), insumos (nombre, unidad_medida), empresas (nombre)
 `
@@ -68,7 +68,7 @@ export async function getTrazabilidad(req, res) {
   if (!lote) return res.status(404).json({ error: 'Lote no encontrado' })
   const esDueno = req.user.perfil.rol === 'dueno'
 
-  const [{ data: produccion }, { data: consumos }, { data: usos }, { data: cargas }, { data: bajas }] = await Promise.all([
+  const [{ data: produccion }, { data: consumos }, { data: usos }, { data: cargas }, { data: bajas }, { data: compra }] = await Promise.all([
     lote.produccion_id
       ? supabase.from('producciones')
         .select('id, created_at, cantidad_producida, cantidad_esperada, notas, perfiles (nombre), ordenes_produccion!orden_id (folio)')
@@ -90,6 +90,12 @@ export async function getTrazabilidad(req, res) {
         .eq('lote_id', id)
       : { data: [] },
     supabase.from('movimientos_inventario').select('cantidad, notas, created_at, perfiles (nombre)').eq('lote_id', id).eq('tipo_movimiento', 'AJUSTE'),
+    // Materia prima comprada: a quién, cuándo y a qué precio (dueño y administración compran)
+    lote.recepcion_id
+      ? supabase.from('recepciones')
+        .select('folio, fecha, factura, forma_pago, proveedores (nombre), quien:perfiles!recibida_por (nombre), recepcion_lineas (lote_id, cantidad, precio_unitario)')
+        .eq('id', lote.recepcion_id).single()
+      : { data: null },
   ])
 
   // Clientes que compraron el producto en las camionetas que llevaron el lote.
@@ -117,6 +123,11 @@ export async function getTrazabilidad(req, res) {
   res.json({
     lote: conEstado(lote, hoyMX()),
     produccion,
+    compra: compra ? {
+      folio: compra.folio, fecha: compra.fecha, factura: compra.factura, forma_pago: compra.forma_pago,
+      proveedor: compra.proveedores?.nombre, recibio: compra.quien?.nombre ?? null,
+      precio_unitario: Number(compra.recepcion_lineas?.find(l => l.lote_id === id)?.precio_unitario ?? 0),
+    } : null,
     consumos: (consumos ?? []).map(c => ({
       insumo: c.insumos?.nombre, unidad: c.insumos?.unidad_medida, categoria: c.insumos?.categoria,
       lote: c.lotes ?? null, ...(esDueno ? { cantidad: Number(c.cantidad) } : {}),

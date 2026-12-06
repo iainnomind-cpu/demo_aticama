@@ -3,7 +3,8 @@
 import { createClient } from '@supabase/supabase-js'
 import { iniciar, ANON_KEY, SERVICE_KEY, PASSWORD_PRUEBA } from '../../scripts/supabase-local/server.mjs'
 
-const PUERTO_DB = 54399
+// Fuera del rango de puertos temporales de Windows (49152+) para no chocar con conexiones viejas
+const PUERTO_DB = 44399
 const PUERTO_API = 3999
 process.env.SUPABASE_URL = `http://localhost:${PUERTO_DB}`
 process.env.SUPABASE_SERVICE_ROLE_KEY = SERVICE_KEY
@@ -68,7 +69,7 @@ try {
   // ───────── Insumos ─────────
   let r = await carlos.get('/insumos')
   check('Insumos: Carlos ve los 24 de Aticama', r.status === 200 && r.body.length === 24, `${r.status} ${r.body?.length}`)
-  check('Insumos: Conchita ve los 8 de Litibú', (await conchita.get('/insumos')).body?.length === 8)
+  check('Insumos: Conchita ve los 9 de Litibú', (await conchita.get('/insumos')).body?.length === 9)
   r = await planta.get('/insumos')
   check('Insumos: Planta los ve sin costo', r.status === 200 && r.body.length === 24 && !('costo_unitario' in r.body[0]))
   check('Insumos: el vendedor no tiene acceso', (await vendedor.get('/insumos')).status === 403)
@@ -667,6 +668,112 @@ try {
   check('F3: baja del lote descuenta lote y almacén', r.status === 200 && Number(r.body.cantidad_disponible) === 100
     && Number((await carlos.get('/productos')).body.find(p => p.id === salsaF3.id).stock_actual) === stockSalsaAntes - 10, JSON.stringify(r.body))
   check('F3: la baja queda en la trazabilidad', (await carlos.get(`/lotes/${loteSalsa.id}/trazabilidad`)).body?.bajas?.some(b => /Envase golpeado/.test(b.notas)))
+
+  // ───────── Fase 4: compras, proveedores y cuentas por pagar ─────────
+  const { cantidadSugerida, costoPromedio, sumarDias, mensajeOrdenCompra, enlaceWhatsApp } = await import('../../src/utils/compras.js')
+  check('F4: sugerida sin presentación: hasta el doble del mínimo', cantidadSugerida({ stock_actual: 3, stock_minimo: 5 }) === 7)
+  check('F4: sugerida descuenta lo que viene en camino', cantidadSugerida({ stock_actual: 3, stock_minimo: 5 }, 7) === 0)
+  check('F4: sugerida redondea a bultos completos', cantidadSugerida({ stock_actual: 10, stock_minimo: 20, contenido_compra: 25 }) === 50)
+  check('F4: costo promedio ponderado', costoPromedio(10, 50, 50, 62) === 60)
+  check('F4: costo promedio sin existencia = precio de compra', costoPromedio(0, 50, 10, 70) === 70)
+  check('F4: vencimiento = fecha + días de crédito', sumarDias('2026-12-20', 30) === '2027-01-19')
+  const texto = mensajeOrdenCompra({ folio: 7, empresa: 'Litibú', proveedor: { contacto: 'Ramón' }, lineas: [{ nombre: 'Chile pachanga', cantidad: 1000, unidad: 'KG' }, { nombre: 'Sal', cantidad: 50, unidad: 'KG', presentacion_compra: 'Bulto de 25 kg', contenido_compra: 25 }] })
+  check('F4: mensaje de WhatsApp con folio, cantidades y bultos, sin precios', /Pedido #7/.test(texto) && /Chile pachanga: 1,000 kg/.test(texto) && /2 × Bulto de 25 kg/.test(texto) && !/\$/.test(texto), texto)
+  check('F4: enlace de WhatsApp con lada de México', enlaceWhatsApp('311 000 1122', 'hola') === 'https://wa.me/523110001122?text=hola')
+
+  r = await carlos.get('/compras/proveedores')
+  check('F4: Carlos ve los 3 proveedores de Aticama', r.status === 200 && r.body.length === 3 && r.body.every(p => p.empresa_id === ATICAMA), `${r.status} ${JSON.stringify(r.body)}`)
+  r = await conchita.get('/compras/proveedores')
+  const chilero = r.body?.find(p => p.nombre === 'Chilero Don Ramón')
+  check('F4: Conchita ve los de Litibú, con el chilero a 30 días', r.status === 200 && r.body.length === 3 && chilero?.dias_credito === 30)
+  check('F4: Planta no entra a compras', (await planta.get('/compras/proveedores')).status === 403)
+  check('F4: Operación no entra a compras', (await juanluis.get('/compras/sugerida')).status === 403)
+  check('F4: el vendedor no entra a compras', (await vendedor.get('/compras/ordenes')).status === 403)
+  r = await carlos.post('/compras/proveedores', { nombre: 'Proveedor F4', contacto: 'Lalo', telefono: '311 000 1122', dias_credito: 10 })
+  const provF4 = r.body
+  check('F4: Carlos da de alta un proveedor', r.status === 201 && provF4.empresa_id === ATICAMA && provF4.telefono === '3110001122', JSON.stringify(r.body))
+  check('F4: no repite el nombre del proveedor', (await carlos.post('/compras/proveedores', { nombre: 'proveedor f4' })).status === 400)
+  check('F4: días de crédito de 0 a 180', (await carlos.post('/compras/proveedores', { nombre: 'Otro', dias_credito: 500 })).status === 400)
+  check('F4: Conchita no edita proveedores de Aticama', (await conchita.put(`/compras/proveedores/${provF4.id}`, { dias_credito: 1 })).status === 404)
+
+  r = await carlos.post('/insumos', { nombre: 'Chile F4', unidad_medida: 'KG', stock_actual: 10, stock_minimo: 20, costo_unitario: 50, proveedor_id: provF4.id, presentacion_compra: 'Costal de 25 kg', contenido_compra: 25 })
+  const chileF4 = r.body
+  check('F4: insumo con proveedor habitual y presentación de compra', r.status === 201 && chileF4.proveedor_id === provF4.id && Number(chileF4.contenido_compra) === 25, JSON.stringify(r.body))
+  check('F4: el insumo no acepta un proveedor de otra empresa', (await carlos.post('/insumos', { nombre: 'Y', unidad_medida: 'KG', proveedor_id: chilero.id })).status === 400)
+
+  r = await carlos.get('/compras/sugerida')
+  let lineaF4 = r.body?.find(g => g.proveedor?.id === provF4.id)?.lineas.find(l => l.insumo_id === chileF4.id)
+  check('F4: lista sugerida por proveedor, en costales completos', r.status === 200 && lineaF4?.cantidad === 50 && lineaF4.precio_unitario === 50, JSON.stringify(lineaF4))
+  check('F4: la lista sugerida es solo de su empresa', r.body.every(g => g.empresa_id === ATICAMA))
+
+  r = await carlos.post('/compras/ordenes', { proveedor_id: provF4.id, lineas: [{ insumo_id: chileF4.id, cantidad: 50, precio_unitario: 50 }], notas: 'Entregar en planta' })
+  const ocF4 = r.body
+  check('F4: la lista se vuelve orden de compra con folio', r.status === 201 && ocF4.folio === 1 && ocF4.estado === 'abierta' && ocF4.total === 2500, JSON.stringify(r.body))
+  check('F4: la orden no acepta insumos de otra empresa', (await carlos.post('/compras/ordenes', { proveedor_id: provF4.id, lineas: [{ insumo_id: pasta.id, cantidad: 1 }] })).status === 400)
+  check('F4: la orden necesita insumos', (await carlos.post('/compras/ordenes', { proveedor_id: provF4.id, lineas: [] })).status === 400)
+  r = await carlos.get('/compras/sugerida')
+  lineaF4 = r.body?.find(g => g.proveedor?.id === provF4.id)?.lineas.find(l => l.insumo_id === chileF4.id)
+  check('F4: lo ya pedido no se vuelve a sugerir', lineaF4?.cantidad === 0 && lineaF4.en_camino === 50, JSON.stringify(lineaF4))
+  check('F4: la orden se marca como enviada', !!(await carlos.post(`/compras/ordenes/${ocF4.id}/enviada`)).body?.enviada_en)
+  check('F4: Conchita no ve las órdenes de Aticama', !(await conchita.get('/compras/ordenes')).body.some(o => o.id === ocF4.id))
+  check('F4: órdenes pendientes', (await carlos.get('/compras/ordenes?estado=pendientes')).body?.some(o => o.id === ocF4.id))
+
+  // Recepción contra la orden, en dos entregas
+  const lineaOC = ocF4.orden_compra_lineas[0]
+  const hoyF4 = hoyMX()
+  const caducaF4 = sumarDias(hoyF4, 90)
+  const recibir = (s, b) => s.post('/compras/recepciones', b)
+  check('F4: a crédito pide días si el proveedor no da', (await recibir(carlos, { proveedor_id: provF4.id, forma_pago: 'credito', dias_credito: 0, lineas: [{ insumo_id: chileF4.id, cantidad: 1, precio_unitario: 1 }] })).status === 400)
+  check('F4: no acepta fecha futura', (await recibir(carlos, { proveedor_id: provF4.id, forma_pago: 'contado', fecha: sumarDias(hoyF4, 2), lineas: [{ insumo_id: chileF4.id, cantidad: 1, precio_unitario: 1 }] })).status === 400)
+  check('F4: la caducidad debe ser posterior', (await recibir(carlos, { proveedor_id: provF4.id, forma_pago: 'contado', lineas: [{ insumo_id: chileF4.id, cantidad: 1, precio_unitario: 1, caduca_en: hoyF4 }] })).status === 400)
+  check('F4: pide el precio de lo recibido', (await recibir(carlos, { proveedor_id: provF4.id, forma_pago: 'contado', lineas: [{ insumo_id: chileF4.id, cantidad: 1 }] })).status === 400)
+  r = await recibir(carlos, { proveedor_id: provF4.id, orden_id: ocF4.id, forma_pago: 'credito', factura: 'A-101', lineas: [{ insumo_id: chileF4.id, orden_linea_id: lineaOC.id, cantidad: 25, precio_unitario: 62, caduca_en: caducaF4 }] })
+  const rec1 = r.body
+  check('F4: recepción parcial contra la orden, a 10 días', r.status === 201 && rec1.estado_orden === 'parcial' && rec1.total === 1550 && rec1.vence_en === sumarDias(hoyF4, 10), JSON.stringify(r.body))
+  check('F4: la recepción crea el lote con su caducidad', /^ATI-/.test(rec1.lineas?.[0]?.lote?.codigo ?? '') && rec1.lineas[0].lote.caduca_en === caducaF4, JSON.stringify(rec1.lineas))
+  let chileAhora = (await carlos.get('/insumos')).body.find(i => i.id === chileF4.id)
+  check('F4: sube el inventario y el costo promedio', Number(chileAhora.stock_actual) === 35 && Math.abs(Number(chileAhora.costo_unitario) - 58.5714) < 0.001, JSON.stringify(chileAhora))
+  r = await recibir(carlos, { proveedor_id: provF4.id, orden_id: ocF4.id, forma_pago: 'contado', lineas: [{ insumo_id: chileF4.id, orden_linea_id: lineaOC.id, cantidad: 25, precio_unitario: 62 }] })
+  check('F4: con lo que faltaba la orden queda recibida', r.status === 201 && r.body.estado_orden === 'recibida', JSON.stringify(r.body))
+  check('F4: no se recibe contra una orden cerrada', (await recibir(carlos, { proveedor_id: provF4.id, orden_id: ocF4.id, forma_pago: 'contado', lineas: [{ insumo_id: chileF4.id, cantidad: 1, precio_unitario: 1 }] })).status === 409)
+  r = await carlos.get(`/lotes/${rec1.lineas[0].lote.id}/trazabilidad`)
+  check('F4: el lote comprado dice a quién se compró', r.status === 200 && r.body.compra?.proveedor === 'Proveedor F4' && r.body.compra.factura === 'A-101' && r.body.compra.precio_unitario === 62, JSON.stringify(r.body?.compra))
+  const botellaAti = (await carlos.get('/insumos')).body.find(i => i.nombre === 'Botella PET 500ml')
+  const envases = (await carlos.get('/compras/proveedores')).body.find(p => p.nombre === 'Envases del Pacífico')
+  r = await recibir(carlos, { proveedor_id: envases.id, forma_pago: 'contado', lineas: [{ insumo_id: botellaAti.id, cantidad: 200, precio_unitario: 3.5 }] })
+  check('F4: el empaque sin caducidad entra sin lote', r.status === 201 && r.body.lineas[0].lote === null, JSON.stringify(r.body))
+
+  // Orden que no llegó
+  r = await carlos.post('/compras/ordenes', { proveedor_id: envases.id, lineas: [{ insumo_id: botellaAti.id, cantidad: 100, precio_unitario: 3.5 }] })
+  check('F4: se cancela una orden que no llegó', (await carlos.post(`/compras/ordenes/${r.body.id}/cancelar`)).body?.estado === 'cancelada')
+  check('F4: no se cancela dos veces', (await carlos.post(`/compras/ordenes/${r.body.id}/cancelar`)).status === 409)
+
+  // El chilero de Litibú: llega sin orden, a crédito, y se le va abonando
+  const pachanga = (await conchita.get('/insumos')).body.find(i => i.nombre === 'Chile pachanga')
+  r = await recibir(conchita, { proveedor_id: chilero.id, forma_pago: 'credito', factura: 'R-1', lineas: [{ insumo_id: pachanga.id, cantidad: 1000, precio_unitario: 12 }] })
+  check('F4: Conchita recibe una tonelada del chilero sin orden, a 30 días', r.status === 201 && r.body.total === 12000 && r.body.vence_en === sumarDias(hoyF4, 30) && !!r.body.lineas[0].lote, JSON.stringify(r.body))
+  check('F4: Carlos no recibe con el proveedor de Litibú', (await recibir(carlos, { proveedor_id: chilero.id, forma_pago: 'contado', lineas: [{ insumo_id: pachanga.id, cantidad: 1, precio_unitario: 1 }] })).status === 400)
+  r = await recibir(conchita, { proveedor_id: chilero.id, forma_pago: 'credito', fecha: sumarDias(hoyF4, -40), factura: 'R-0', lineas: [{ insumo_id: pachanga.id, cantidad: 500, precio_unitario: 11 }] })
+  check('F4: se puede capturar una nota atrasada', r.status === 201 && r.body.vence_en === sumarDias(hoyF4, -10))
+  let chileroAhora = (await conchita.get('/compras/proveedores')).body.find(p => p.id === chilero.id)
+  check('F4: saldo y vencido con el chilero', chileroAhora.saldo === 17500 && chileroAhora.vencido === 5500 && chileroAhora.vence_primero === sumarDias(hoyF4, -10), JSON.stringify(chileroAhora))
+  r = await conchita.get('/alertas')
+  check('F4: la campana avisa del pago vencido', r.body?.some(a => a.tipo === 'pago' && a.proveedor_id === chilero.id && a.vencido && a.monto === 5500), JSON.stringify(r.body?.filter(a => a.tipo === 'pago')))
+  check('F4: Planta no ve pagos a proveedores', !(await planta.get('/alertas')).body.some(a => a.tipo === 'pago'))
+  check('F4: no se paga más de lo que se debe', (await conchita.post('/compras/pagos', { proveedor_id: chilero.id, monto: 20000 })).status === 400)
+  r = await conchita.post('/compras/pagos', { proveedor_id: chilero.id, monto: 6000, metodo: 'Transferencia', referencia: 'SPEI 123' })
+  chileroAhora = (await conchita.get('/compras/proveedores')).body.find(p => p.id === chilero.id)
+  check('F4: el pago se aplica a la compra más vieja', r.status === 201 && chileroAhora.saldo === 11500 && chileroAhora.vencido === 0, JSON.stringify(chileroAhora))
+  check('F4: ya no hay alerta de pago vencido', !(await conchita.get('/alertas')).body.some(a => a.tipo === 'pago'))
+  r = await conchita.get(`/compras/proveedores/${chilero.id}/estado`)
+  check('F4: estado de cuenta del chilero', r.status === 200 && r.body.saldo === 11500 && r.body.movimientos.length === 3 && r.body.movimientos[0].saldo === 11500
+    && r.body.compras.find(c => c.factura === 'R-0')?.resta === 0 && r.body.compras.find(c => c.factura === 'R-1')?.resta === 11500, JSON.stringify(r.body))
+  check('F4: Carlos no ve la cuenta del chilero', (await carlos.get(`/compras/proveedores/${chilero.id}/estado`)).status === 404)
+  check('F4: no se da de baja a quien se le debe', (await conchita.del(`/compras/proveedores/${chilero.id}`)).status === 400)
+  r = await carlos.post('/compras/proveedores', { nombre: 'Proveedor de paso' })
+  check('F4: baja lógica de proveedor', (await carlos.del(`/compras/proveedores/${r.body.id}`)).status === 200
+    && !(await carlos.get('/compras/proveedores')).body.some(p => p.id === r.body.id))
+  check('F4: recepciones de su empresa', (await carlos.get('/compras/recepciones')).body?.every(x => x.empresas?.nombre === 'Aticama'))
 
   // ───────── Bitácora ─────────
   r = await carlos.get('/empresas/bitacora')

@@ -1,20 +1,30 @@
 import { empresaParaCrear, filtrarEmpresa } from '../middleware/roleMiddleware.js'
 import { estaBajo } from './alertas_controller.js'
 
-const CAMPOS_EDITABLES = ['nombre', 'unidad_medida', 'stock_actual', 'stock_minimo', 'costo_unitario', 'categoria', 'vida_util_dias']
+const CAMPOS_EDITABLES = ['nombre', 'unidad_medida', 'stock_actual', 'stock_minimo', 'costo_unitario', 'categoria', 'vida_util_dias', 'proveedor_id', 'presentacion_compra', 'contenido_compra']
 export const CATEGORIAS_INSUMO = ['materia_prima', 'empaque', 'intermedio']
 
 function soloCampos(body) {
   const campos = Object.fromEntries(Object.entries(body).filter(([k]) => CAMPOS_EDITABLES.includes(k)))
   if ('vida_util_dias' in campos) campos.vida_util_dias = Number(campos.vida_util_dias) > 0 ? Math.round(Number(campos.vida_util_dias)) : null
   if ('categoria' in campos && !CATEGORIAS_INSUMO.includes(campos.categoria)) delete campos.categoria
+  if ('proveedor_id' in campos) campos.proveedor_id = campos.proveedor_id || null
+  if ('presentacion_compra' in campos) campos.presentacion_compra = String(campos.presentacion_compra ?? '').trim() || null
+  if ('contenido_compra' in campos) campos.contenido_compra = Number(campos.contenido_compra) > 0 ? Number(campos.contenido_compra) : null
   return campos
+}
+
+// El proveedor habitual debe ser de la misma empresa que el insumo
+async function proveedorInvalido(req, proveedor_id, empresa_id) {
+  if (!proveedor_id) return null
+  const { data } = await req.user.supabaseUser.from('proveedores').select('empresa_id, activo').eq('id', proveedor_id).maybeSingle()
+  return data && data.activo && data.empresa_id === empresa_id ? null : 'El proveedor no es de la empresa del insumo'
 }
 
 export async function getInsumos(req, res) {
   const query = req.user.supabaseUser
     .from('insumos')
-    .select('*, empresas (clave, nombre)')
+    .select('*, empresas (clave, nombre), proveedores (nombre)')
     .eq('activo', true)
     .order('nombre')
   const { data, error } = await filtrarEmpresa(query, req)
@@ -31,10 +41,13 @@ export function sinCostosParaPlanta(req, filas, campo = 'costo_unitario') {
 export async function createInsumo(req, res) {
   const empresa_id = empresaParaCrear(req, res)
   if (!empresa_id) return
+  const campos = soloCampos(req.body)
+  const malProveedor = await proveedorInvalido(req, campos.proveedor_id, empresa_id)
+  if (malProveedor) return res.status(400).json({ error: malProveedor })
 
   const { data, error } = await req.user.supabaseUser
     .from('insumos')
-    .insert([{ ...soloCampos(req.body), empresa_id }])
+    .insert([{ ...campos, empresa_id }])
     .select()
     .single()
   if (error) return res.status(400).json({ error: error.message })
@@ -43,9 +56,15 @@ export async function createInsumo(req, res) {
 
 export async function updateInsumo(req, res) {
   const { id } = req.params
+  const campos = soloCampos(req.body)
+  if (campos.proveedor_id) {
+    const { data: actual } = await req.user.supabaseUser.from('insumos').select('empresa_id').eq('id', id).maybeSingle()
+    const malProveedor = actual && await proveedorInvalido(req, campos.proveedor_id, actual.empresa_id)
+    if (malProveedor) return res.status(400).json({ error: malProveedor })
+  }
   const { data, error } = await req.user.supabaseUser
     .from('insumos')
-    .update(soloCampos(req.body))
+    .update(campos)
     .eq('id', id)
     .select()
     .single()

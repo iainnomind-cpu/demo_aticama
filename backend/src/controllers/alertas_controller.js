@@ -1,10 +1,14 @@
 import { filtrarEmpresa } from '../middleware/roleMiddleware.js'
 import { estadoLote, diasParaCaducar, hoyMX } from '../../../src/utils/lotes.js'
+import { DIAS_AVISO_PAGO } from '../../../src/utils/compras.js'
+import { pagosPorVencer } from './compras_controller.js'
 
 // Insumos y producto terminado en o por debajo de su mínimo, para la campanita.
 // Cada rol recibe solo lo que puede ver: la planta y administración ven insumos,
 // operación solo producto terminado. Las reglas RLS limitan además por empresa.
 const VEN_INSUMOS = ['dueno', 'administracion', 'produccion']
+// Pagos a proveedores por vencer: quien hace las compras
+const VEN_PAGOS = ['dueno', 'administracion']
 
 export function estaBajo(fila) {
   return Number(fila.stock_minimo) > 0 && Number(fila.stock_actual) <= Number(fila.stock_minimo)
@@ -14,12 +18,13 @@ export async function getAlertas(req, res) {
   const db = req.user.supabaseUser
   const verInsumos = VEN_INSUMOS.includes(req.user.perfil.rol)
 
-  const [ins, prod, lotes] = await Promise.all([
+  const [ins, prod, lotes, pagos] = await Promise.all([
     verInsumos
       ? filtrarEmpresa(db.from('insumos').select('id, nombre, unidad_medida, stock_actual, stock_minimo, empresas (nombre)').eq('activo', true), req)
       : { data: [] },
     filtrarEmpresa(db.from('productos').select('id, nombre, presentacion, stock_actual, stock_minimo, empresas (nombre)').eq('activo', true), req),
     filtrarEmpresa(db.from('lotes').select('id, codigo, producto_id, insumo_id, caduca_en, cantidad_disponible, productos (nombre, presentacion), insumos (nombre, unidad_medida), empresas (nombre)').gt('cantidad_disponible', 0), req),
+    VEN_PAGOS.includes(req.user.perfil.rol) ? pagosPorVencer(req, DIAS_AVISO_PAGO) : [],
   ])
   if (ins.error || prod.error || lotes.error) return res.status(400).json({ error: (ins.error ?? prod.error ?? lotes.error).message })
 
@@ -64,5 +69,9 @@ export async function getAlertas(req, res) {
   porCaducar.sort((a, b) => a.dias - b.dias)
   // Lo urgente (agotado o caducado) arriba
   const urgente = a => a.agotado || a.caducado
-  res.json([...existencias.filter(urgente), ...porCaducar.filter(urgente), ...existencias.filter(a => !urgente(a)), ...porCaducar.filter(a => !urgente(a))])
+  const pagoUrgente = p => p.vencido || p.dias === 0
+  res.json([
+    ...existencias.filter(urgente), ...porCaducar.filter(urgente), ...pagos.filter(pagoUrgente),
+    ...existencias.filter(a => !urgente(a)), ...porCaducar.filter(a => !urgente(a)), ...pagos.filter(p => !pagoUrgente(p)),
+  ])
 }

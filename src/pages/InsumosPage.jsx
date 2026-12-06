@@ -36,8 +36,8 @@ function EmptyState({ msg }) {
 }
 
 // ── Formulario lateral ────────────────────────────────────────────
-function InsumoForm({ initial, onSave, onCancel, loading }) {
-  const empty = { nombre: '', unidad_medida: 'kg', stock_actual: 0, stock_minimo: 0, costo_unitario: 0, categoria: 'materia_prima', vida_util_dias: '' }
+function InsumoForm({ initial, onSave, onCancel, loading, proveedores = [] }) {
+  const empty = { nombre: '', unidad_medida: 'kg', stock_actual: 0, stock_minimo: 0, costo_unitario: 0, categoria: 'materia_prima', vida_util_dias: '', proveedor_id: '', presentacion_compra: '', contenido_compra: '' }
   const [form, setForm] = useState(initial || empty)
 
   useEffect(() => { setForm(initial || empty) }, [initial])
@@ -90,6 +90,25 @@ function InsumoForm({ initial, onSave, onCancel, loading }) {
           <input type="number" step="any" min="0" required className="input pl-6" value={form.costo_unitario} onChange={e => set('costo_unitario', parseFloat(e.target.value))} />
         </div>
       </div>
+      <div className="pt-3 border-t border-gray-100">
+        <p className="text-xs font-semibold text-gray-700 mb-2">Compra</p>
+        <label className="block text-xs font-semibold text-gray-500 mb-1" htmlFor="insumo-proveedor">Proveedor habitual</label>
+        <select id="insumo-proveedor" className="input" value={form.proveedor_id ?? ''} onChange={e => set('proveedor_id', e.target.value)}>
+          <option value="">Sin proveedor</option>
+          {proveedores.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
+        </select>
+        <div className="grid grid-cols-[1fr_6rem] gap-3 mt-3">
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 mb-1" htmlFor="insumo-presentacion">Se compra en</label>
+            <input id="insumo-presentacion" className="input" placeholder="Ej. Bulto de 25 kg" value={form.presentacion_compra ?? ''} onChange={e => set('presentacion_compra', e.target.value)} />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-gray-500 mb-1" htmlFor="insumo-contenido">Trae ({form.unidad_medida})</label>
+            <input id="insumo-contenido" type="number" step="any" min="0" className="input" placeholder="25" value={form.contenido_compra ?? ''} onChange={e => set('contenido_compra', e.target.value)} />
+          </div>
+        </div>
+        <p className="text-xs text-gray-400 mt-1">La lista de compras sugiere bultos completos.</p>
+      </div>
       <div className="flex gap-2 mt-auto pt-4 border-t border-gray-100">
         <button type="button" onClick={onCancel} className="flex-1 py-2 text-sm text-gray-600 border border-gray-200 rounded-lg hover:bg-gray-50 transition">
           Cancelar
@@ -104,8 +123,9 @@ function InsumoForm({ initial, onSave, onCancel, loading }) {
 
 // ── Page principal ────────────────────────────────────────────────
 export default function InsumosPage() {
-  const { tieneRol } = useAuth()
+  const { tieneRol, empresaActiva } = useAuth()
   const canEdit = tieneRol('dueno', 'administracion')
+  const [proveedores, setProveedores] = useState([])
 
   const [insumos, setInsumos] = useState([])
   const [loading, setLoading] = useState(true)
@@ -121,7 +141,9 @@ export default function InsumosPage() {
   async function fetchData() {
     setLoading(true)
     try {
-      setInsumos(await api.get('/insumos'))
+      const [lista, provs] = await Promise.all([api.get('/insumos'), canEdit ? api.get('/compras/proveedores').catch(() => []) : []])
+      setInsumos(lista)
+      setProveedores(provs)
     } catch (e) { setError(e.message) }
     finally { setLoading(false) }
   }
@@ -220,6 +242,7 @@ export default function InsumosPage() {
                       {insumo.nombre}
                       {insumo.categoria === 'empaque' && <span className="ml-2 text-[11px] font-medium px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">Empaque</span>}
                       {insumo.categoria === 'intermedio' && <span className="ml-2 text-[11px] font-medium px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">Intermedio</span>}
+                      {canEdit && insumo.proveedores?.nombre && <p className="text-xs font-normal text-gray-400">{insumo.proveedores.nombre}</p>}
                     </td>
                     <td className="px-5 py-3.5 text-sm text-gray-500">{insumo.unidad_medida}</td>
                     <td className={`px-5 py-3.5 text-sm font-semibold text-right ${insumo.stock_actual <= insumo.stock_minimo ? 'text-red-600' : 'text-gray-900'}`}>
@@ -265,6 +288,7 @@ export default function InsumosPage() {
             onSave={handleSave}
             onCancel={() => setPanel(null)}
             loading={saving}
+            proveedores={proveedores.filter(p => p.empresa_id === (isEditing ? panel.empresa_id : empresaActiva) || (!isEditing && !empresaActiva))}
           />
         </div>
       )}
