@@ -5,9 +5,9 @@ import CampanaAlertas from './CampanaAlertas'
 
 // Mapa de módulos por rol (la base de datos aplica los mismos permisos)
 export const NAV_ROL = {
-  dueno:          ['insumos', 'productos', 'recetas', 'produccion', 'lotes', 'compras', 'proveedores', 'clientes', 'mapa', 'rutas', 'entregas', 'cobranza', 'usuarios', 'bitacora'],
-  administracion: ['insumos', 'productos', 'produccion', 'lotes', 'compras', 'proveedores', 'clientes', 'mapa', 'entregas', 'cobranza'],
-  operacion:      ['clientes', 'mapa', 'rutas', 'entregas', 'lotes', 'cobranza'],
+  dueno:          ['reportes', 'insumos', 'productos', 'recetas', 'produccion', 'lotes', 'compras', 'proveedores', 'clientes', 'mapa', 'rutas', 'entregas', 'visitas', 'cobranza', 'usuarios', 'bitacora'],
+  administracion: ['reportes', 'insumos', 'productos', 'produccion', 'lotes', 'compras', 'proveedores', 'clientes', 'mapa', 'entregas', 'visitas', 'cobranza'],
+  operacion:      ['clientes', 'mapa', 'rutas', 'entregas', 'visitas', 'lotes', 'cobranza'],
   produccion:     ['insumos', 'produccion', 'lotes'],
   vendedor:       ['entregas', 'clientes', 'mapa', 'cobranza'],
 }
@@ -24,7 +24,9 @@ const NAV_CONFIG = {
   mapa:       { label: 'Mapa',       icon: <IconMapa />,       path: '/mapa' },
   rutas:      { label: 'Rutas',      icon: <IconRutas />,      path: '/rutas' },
   entregas:   { label: 'Entregas',   icon: <IconEntregas />,   path: '/entregas' },
+  visitas:    { label: 'Visitas',    icon: <IconVisitas />,    path: '/visitas' },
   cobranza:   { label: 'Cobranza',   icon: <IconCobranza />,   path: '/cobranza' },
+  reportes:   { label: 'Reportes',   icon: <IconReportes />,   path: '/reportes' },
   usuarios:   { label: 'Usuarios',   icon: <IconUsuarios />,   path: '/usuarios' },
   bitacora:   { label: 'Bitácora',   icon: <IconBitacora />,   path: '/bitacora' },
 }
@@ -277,6 +279,23 @@ function IconLotes() {
   return (
     <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
       <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
+    </svg>
+  )
+}
+
+function IconVisitas() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 11l2 2 4-4"/>
+    </svg>
+  )
+}
+
+function IconReportes() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z"/>
     </svg>
   )
 }

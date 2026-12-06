@@ -28,9 +28,10 @@ export function pendientes() {
  * Manda ahora si hay señal; si no, lo guarda para después.
  * Devuelve { enviado: true, data } o { enviado: false } (quedó en cola).
  * Un error del servidor (datos inválidos) se lanza: no tiene caso reintentarlo.
+ * encolar: va directo a la cola (para que no se adelante a algo que sigue pendiente).
  */
-export async function enviarOGuardar({ ruta, cuerpo, descripcion, entregaId }) {
-  if (navigator.onLine !== false) {
+export async function enviarOGuardar({ ruta, cuerpo, descripcion, entregaId, encolar = false }) {
+  if (!encolar && navigator.onLine !== false) {
     try {
       const data = await api.post(ruta, cuerpo)
       return { enviado: true, data }

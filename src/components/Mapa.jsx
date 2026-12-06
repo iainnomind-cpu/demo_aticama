@@ -6,7 +6,7 @@ const CENTRO = { lat: 21.5039, lng: -104.8946 }
 
 /**
  * Mapa de clientes.
- *  puntos:       [{ id, lat, lng, color, titulo, resaltado }]
+ *  puntos:       [{ id, lat, lng, color, titulo, resaltado, radio? }] — radio en px para burbujas
  *  onPuntoClick: (id) => void
  *  pin:          { lat, lng } | null — pin editable (alta o corrección de ubicación)
  *  onPinCambia:  (lat, lng) => void — si viene, tocar el mapa mueve el pin
@@ -58,8 +58,8 @@ function MapaGoogle({ puntos = [], onPuntoClick, pin, onPinCambia, className = '
         zIndex: p.resaltado ? 10 : 1,
         icon: {
           path: maps.SymbolPath.CIRCLE,
-          scale: p.resaltado ? 10 : 7,
-          fillColor: p.color ?? '#64748b', fillOpacity: 1,
+          scale: p.radio ?? (p.resaltado ? 10 : 7),
+          fillColor: p.color ?? '#64748b', fillOpacity: p.radio ? 0.7 : 1,
           strokeColor: p.resaltado ? '#0f172a' : '#ffffff', strokeWeight: p.resaltado ? 3 : 2,
         },
       })
@@ -172,8 +172,8 @@ function MapaSimple({ puntos = [], onPuntoClick, pin, onPinCambia, className = '
           </defs>
           <rect width={tam.w} height={tam.h} fill="url(#cuadricula)" />
           {visibles.map(p => (
-            <circle key={p.id} cx={x(Number(p.lng))} cy={y(Number(p.lat))} r={p.resaltado ? 10 : 7}
-              fill={p.color ?? '#64748b'} stroke={p.resaltado ? '#0f172a' : '#fff'} strokeWidth={p.resaltado ? 3 : 2}
+            <circle key={p.id} cx={x(Number(p.lng))} cy={y(Number(p.lat))} r={p.radio ?? (p.resaltado ? 10 : 7)}
+              fill={p.color ?? '#64748b'} fillOpacity={p.radio ? 0.7 : 1} stroke={p.resaltado ? '#0f172a' : '#fff'} strokeWidth={p.resaltado ? 3 : 2}
               className={onPuntoClick ? 'cursor-pointer' : ''}
               onPointerDown={e => { if (onPuntoClick) e.stopPropagation() }}
               onClick={e => { if (onPuntoClick) { e.stopPropagation(); onPuntoClick(p.id) } }}>

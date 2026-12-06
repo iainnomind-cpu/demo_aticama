@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api } from '../services/apiClient'
 import { useAuth } from '../contexts/AuthContext'
@@ -8,7 +8,8 @@ import VentaRuta from '../components/entrega/VentaRuta'
 import CobroRuta from '../components/entrega/CobroRuta'
 import IncidenciaRuta from '../components/entrega/IncidenciaRuta'
 import CorteRuta from '../components/entrega/CorteRuta'
-import { dinero, inventarioLocal, nombreEmpresa } from '../components/entrega/comun'
+import { dinero, inventarioLocal, nombreEmpresa, clientesDeRuta } from '../components/entrega/comun'
+import { useVisitas, VisitaActual, ListaVisitas } from '../components/entrega/VisitasRuta'
 
 const CACHE = id => `entrega_cache_${id}`
 
@@ -43,6 +44,11 @@ export default function EntregaDetallePage() {
   useEffect(() => { cargar() }, [cargar])
   // Al volver la señal: enviar lo pendiente y refrescar
   useEffect(() => { if (enLinea) sincronizar().then(cargar) }, [enLinea, cargar])
+
+  // Visitas automáticas: solo en el celular del vendedor de esta entrega
+  const esPropia = !!entrega && entrega.distribuidor_id === perfil?.id
+  const clientesRuta = useMemo(() => (entrega ? clientesDeRuta(entrega) : []), [entrega])
+  const visitas = useVisitas({ entregaId: id, clientes: clientesRuta, activo: esPropia && entrega?.estado === 'EN_RUTA', cerrada: esPropia && entrega?.estado === 'CERRADA', onEvento: cargar })
 
   if (error) return <div className="p-6 text-red-600">{error}</div>
   if (!entrega) return <div className="p-6 text-gray-400">Cargando…</div>
@@ -108,6 +114,8 @@ export default function EntregaDetallePage() {
         </div>
       )}
 
+      {activa && esPropia && <VisitaActual visitas={visitas} clientes={clientesRuta} />}
+
       <nav className="flex gap-1 bg-gray-100 rounded-lg p-1" aria-label="Secciones de la entrega">
         {pestanas.map(([k, t]) => (
           <button key={k} type="button" onClick={() => setPestana(k)} aria-current={actual === k ? 'page' : undefined}
@@ -169,6 +177,8 @@ export default function EntregaDetallePage() {
             </ul>
             {hayAjenas && <p className="text-xs text-gray-400 mt-2">También lleva producto de otra empresa.</p>}
           </div>
+
+          <ListaVisitas visitas={entrega.visitas} ventas={entrega.ventas} />
 
           <div className="card p-4">
             <p className="text-sm font-semibold text-gray-900 mb-2">Ventas ({ventasPorPedido.length})</p>

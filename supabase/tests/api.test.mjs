@@ -775,6 +775,127 @@ try {
     && !(await carlos.get('/compras/proveedores')).body.some(p => p.id === r.body.id))
   check('F4: recepciones de su empresa', (await carlos.get('/compras/recepciones')).body?.every(x => x.empresas?.nombre === 'Aticama'))
 
+  // ───────── Fase 5: visitas, jornada, posventa y reportes ─────────
+  const { procesarLectura, resumirJornada, ESTADO_INICIAL, distanciaM, duracion } = await import('../../src/utils/visitas.js')
+  const tiendaF5 = { id: 'c1', latitud: 21.5, longitud: -104.9 }
+  const otraF5 = { id: 'c2', latitud: 21.51, longitud: -104.9 }
+  const tF5 = s => new Date(Date.parse('2026-12-07T15:00:00Z') + s * 1000).toISOString()
+  const cercaF5 = s => ({ lat: 21.5002, lng: -104.9, precision: 15, momento: tF5(s) })   // ~22 m
+  const medioF5 = s => ({ lat: 21.5009, lng: -104.9, precision: 15, momento: tF5(s) })   // ~100 m
+  const lejosF5 = s => ({ lat: 21.505, lng: -104.9, precision: 15, momento: tF5(s) })    // ~556 m
+  let estF5 = ESTADO_INICIAL, nF5 = 0, ev
+  const pasoF5 = l => { const x = procesarLectura(estF5, l, [tiendaF5, otraF5], () => `v${++nF5}`); estF5 = x.estado; return x.eventos }
+  check('F5: distancia en metros', Math.abs(distanciaM({ lat: 21.5, lng: -104.9 }, { lat: 21.5009, lng: -104.9 }) - 100) < 1)
+  check('F5: pasar enfrente no es visita', pasoF5(cercaF5(0)).length === 0 && pasoF5(cercaF5(30)).length === 0 && pasoF5(lejosF5(40)).length === 0 && !estF5.abierta && !estF5.candidato)
+  pasoF5(cercaF5(100))
+  ev = pasoF5(cercaF5(170))
+  check('F5: llegada tras un minuto, con la hora en que llegó', ev.length === 1 && ev[0].tipo === 'llegada' && ev[0].momento === tF5(100) && ev[0].cliente_id === 'c1', JSON.stringify(ev))
+  check('F5: lectura imprecisa se ignora', pasoF5({ lat: 21.6, lng: -104.9, precision: 500, momento: tF5(200) }).length === 0 && !!estF5.abierta)
+  check('F5: el GPS que brinca no cierra la visita', pasoF5(medioF5(300)).length === 0 && !!estF5.saliendo && pasoF5(cercaF5(310)).length === 0 && !estF5.saliendo)
+  pasoF5(medioF5(400))
+  ev = pasoF5(medioF5(440))
+  check('F5: salida confirmada con la hora en que se empezó a alejar', ev.length === 1 && ev[0].tipo === 'salida' && ev[0].momento === tF5(400) && ev[0].id_local === 'v1' && !estF5.abierta, JSON.stringify(ev))
+  pasoF5(cercaF5(1000)); pasoF5(cercaF5(1070))
+  ev = pasoF5(cercaF5(2270))
+  check('F5: con la app cerrada, la salida es la última vez que se le vio y empieza otra visita', ev.length === 1 && ev[0].momento === tF5(1070) && estF5.candidato?.desde === tF5(2270), JSON.stringify(ev))
+  pasoF5(cercaF5(2340))
+  ev = pasoF5(lejosF5(2350))
+  check('F5: muy lejos sale de inmediato', ev.length === 1 && ev[0].tipo === 'salida' && ev[0].momento === tF5(2350))
+
+  const rj = resumirJornada({
+    visitas: [
+      { cliente_id: 'a', llegada: '2026-12-07T15:00:00Z', salida: '2026-12-07T15:20:00Z' },
+      { cliente_id: 'b', llegada: '2026-12-07T15:50:00Z', salida: '2026-12-07T16:00:00Z' },
+      { cliente_id: 'x', llegada: '2026-12-08T01:30:00Z', salida: null },
+    ],
+    ventas: [{ cliente_id: 'a', momento: '2026-12-07T15:10:00Z', total: 100 }, { cliente_id: 'd', momento: '2026-12-07T17:00:00Z', total: 50 }],
+    planeados: ['a', 'b', 'c'],
+    horario: { inicio: '07:00', fin: '19:00' },
+  })
+  check('F5: jornada: tiempo en tiendas, muertos y fuera de horario', rj.minutos_en_tiendas === 30 && rj.minutos_promedio === 15 && rj.minutos_muertos === 600
+    && rj.muertos[0].minutos === 30 && rj.fuera_de_horario === 1 && rj.inicio === '2026-12-07T15:00:00Z' && rj.fin === '2026-12-08T01:30:00Z', JSON.stringify(rj))
+  check('F5: jornada: visitados contra planeados', rj.visitados === 4 && rj.visitados_de_ruta === 2 && rj.fuera_de_ruta === 2
+    && JSON.stringify(rj.sin_visitar) === '["c"]' && rj.con_venta === 2 && rj.total_ventas === 150, JSON.stringify(rj))
+  check('F5: duración legible', duracion(65) === '1 h 05 min' && duracion(12) === '12 min')
+
+  // En la API
+  await carlos.put(`/clientes/${esperanza.id}`, { nombre: 'Tienda La Esperanza', requiere_factura: false, compartido: true, latitud: 21.5, longitud: -104.9 })
+  r = await juanluis.post('/entregas', { distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: prodAticama.id, cantidad_asignada: 10 }, { producto_id: habanero.id, cantidad_asignada: 10 }] })
+  check('F5: se abre una entrega para la jornada', r.status === 201, JSON.stringify(r.body))
+  const ent5 = r.body
+  const idVisita = crypto.randomUUID()
+  const llegadaF5 = new Date(Date.now() - 20 * 60000).toISOString()
+  const eventoF5 = { entrega_id: ent5.id, tipo: 'llegada', id_local: idVisita, cliente_id: esperanza.id, momento: llegadaF5, lat: 21.5002, lng: -104.9, precision: 12 }
+  r = await vendedor.post('/visitas/eventos', eventoF5)
+  check('F5: el celular registra la llegada y su distancia al pin', r.status === 201 && Number(r.body.distancia_m) === 22 && r.body.vendedor_id === vendedorId1, JSON.stringify(r.body))
+  const visitaF5 = r.body
+  r = await vendedor.post('/visitas/eventos', eventoF5)
+  check('F5: reenviar la llegada (sin señal) no la duplica', r.status === 200 && r.body.id === visitaF5.id)
+  check('F5: otro vendedor no registra visitas en esta entrega', (await v2.post('/visitas/eventos', { ...eventoF5, id_local: crypto.randomUUID() })).status === 403)
+  check('F5: Operación no registra visitas por el vendedor', (await juanluis.post('/visitas/eventos', { ...eventoF5, id_local: crypto.randomUUID() })).status === 403)
+  check('F5: no acepta horas en el futuro', (await vendedor.post('/visitas/eventos', { ...eventoF5, id_local: crypto.randomUUID(), momento: new Date(Date.now() + 3600000).toISOString() })).status === 400)
+  check('F5: no acepta salida sin llegada', (await vendedor.post('/visitas/eventos', { entrega_id: ent5.id, tipo: 'salida', id_local: crypto.randomUUID(), cliente_id: esperanza.id, momento: new Date().toISOString() })).status === 404)
+  const salidaF5 = new Date(Date.parse(llegadaF5) + 15 * 60000).toISOString()
+  r = await vendedor.post('/visitas/eventos', { entrega_id: ent5.id, tipo: 'salida', id_local: idVisita, cliente_id: esperanza.id, momento: salidaF5 })
+  check('F5: registra la salida', r.status === 200 && Date.parse(r.body.salida) === Date.parse(salidaF5), JSON.stringify(r.body))
+  r = await vendedor.post('/visitas/eventos', { entrega_id: ent5.id, tipo: 'salida', id_local: idVisita, cliente_id: esperanza.id, momento: new Date().toISOString() })
+  check('F5: reenviar la salida no la cambia', r.status === 200 && Date.parse(r.body.salida) === Date.parse(salidaF5))
+  const { data: visitasVend } = await vendedor.sb.from('visitas').select('id')
+  const { data: visitasV2 } = await v2.sb.from('visitas').select('id')
+  check('F5: el vendedor lee sus visitas; otro vendedor no', visitasVend?.some(v => v.id === visitaF5.id) && !visitasV2?.some(v => v.id === visitaF5.id))
+
+  r = await vendedor.post(`/entregas/${ent5.id}/pedidos`, { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, forma_pago: 'contado', lineas: [{ producto_id: prodAticama.id, cantidad: 2 }, { producto_id: habanero.id, cantidad: 3 }] })
+  check('F5: vende en la visita', r.status === 201, JSON.stringify(r.body))
+  const pedDist = crypto.randomUUID()
+  r = await vendedor.post(`/entregas/${ent5.id}/pedidos`, { pedido_id: pedDist, cliente_id: distribuidora.id, forma_pago: 'contado', lineas: [{ producto_id: prodAticama.id, cantidad: 1 }] })
+  check('F5: venta a la distribuidora', r.status === 201, JSON.stringify(r.body))
+  // La venta a la distribuidora fue hace 20 días
+  const servicio = createClient(process.env.SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false } })
+  const hace20 = new Date(Date.now() - 20 * 86400000).toISOString()
+  await servicio.from('ventas').update({ created_at: hace20, registrada_en: hace20 }).eq('pedido_id', pedDist)
+
+  r = await juanluis.get('/visitas/jornadas')
+  const jorF5 = r.body?.jornadas?.find(j => j.entrega_id === ent5.id)
+  check('F5: Operación ve la jornada del vendedor', r.status === 200 && jorF5?.vendedor === 'Vendedor Ruta 1' && jorF5.visitas === 1 && jorF5.minutos_en_tiendas === 15
+    && jorF5.con_venta === 1 && jorF5.detalle[0]?.vendio === true && jorF5.detalle[0].gps === true, JSON.stringify(jorF5))
+  check('F5: jornada: clientes de la ruta sin visitar', jorF5?.sin_visitar.some(c => c.id === distribuidora.id && c.nombre === 'Distribuidora Costa') && !jorF5.sin_visitar.some(c => c.id === esperanza.id), JSON.stringify(jorF5?.sin_visitar))
+  const totalJuanluis = jorF5?.total_ventas
+  const jorCarlos = (await carlos.get('/visitas/jornadas')).body?.jornadas?.find(j => j.entrega_id === ent5.id)
+  const jorLuis = (await luis.get('/visitas/jornadas')).body?.jornadas?.find(j => j.entrega_id === ent5.id)
+  check('F5: en la jornada cada dueño ve solo el dinero de su empresa', jorCarlos && jorLuis && jorCarlos.total_ventas > 0 && jorLuis.total_ventas > 0
+    && Math.abs(jorCarlos.total_ventas + jorLuis.total_ventas - totalJuanluis) < 0.01, `${jorCarlos?.total_ventas} + ${jorLuis?.total_ventas} = ${totalJuanluis}`)
+  check('F5: jornada de otro día', (await juanluis.get('/visitas/jornadas?fecha=2020-01-01')).body?.jornadas?.length === 0)
+  check('F5: el vendedor y planta no ven jornadas', (await vendedor.get('/visitas/jornadas')).status === 403 && (await planta.get('/visitas/jornadas')).status === 403)
+
+  r = await juanluis.get('/visitas/sin-visitar?dias=1')
+  check('F5: clientes sin visitar: no sale el visitado; sale el que nunca se ha visitado', r.status === 200 && !r.body.clientes.some(c => c.id === esperanza.id)
+    && r.body.clientes.some(c => c.id === deCarlos.id && c.ultimo_contacto === null && c.rutas.includes(ruta.nombre)), JSON.stringify(r.body?.clientes?.slice(0, 3)))
+  check('F5: sin visitar: primero los que nunca se han visitado', r.body.dias === 1 && r.body.clientes[0]?.dias === null && r.body.clientes.every((c, i, a) => i === 0 || c.dias === null || a[i - 1].dias === null || a[i - 1].dias >= c.dias))
+
+  r = await carlos.get('/visitas/posventa?dias=15')
+  const postDist = r.body?.clientes?.find(c => c.id === distribuidora.id)
+  check('F5: posventa: la distribuidora compró hace 20 días', r.status === 200 && postDist?.dias === 20 && postDist.ultimo_pedido.some(t => t.includes(prodAticama.nombre)) && postDist.empresas.includes('Aticama'), JSON.stringify(postDist))
+  check('F5: posventa: no sale quien compró hoy', !r.body?.clientes?.some(c => c.id === esperanza.id))
+  check('F5: posventa: Luis no ve compras de Aticama', !(await luis.get('/visitas/posventa?dias=15')).body?.clientes?.some(c => c.id === distribuidora.id && c.empresas.includes('Aticama')))
+  check('F5: posventa: el vendedor no tiene acceso', (await vendedor.get('/visitas/posventa')).status === 403)
+
+  r = await carlos.get('/reportes')
+  const repC = r.body
+  check('F5: reportes de Carlos: solo Aticama', r.status === 200 && repC.totales.ventas > 0 && repC.por_producto.length > 0 && repC.por_producto.every(p => p.empresa === 'Aticama')
+    && JSON.stringify(repC.empresas) === '["Aticama"]', JSON.stringify(repC?.por_producto?.slice(0, 3)))
+  check('F5: reportes: por día, 30 días con ceros', repC.por_dia.length === 30 && Math.abs(repC.por_dia.reduce((s, d) => s + d.total, 0) - repC.totales.ventas) < 0.01)
+  check('F5: reportes: mapa por cliente con piezas por producto', repC.mapa.some(p => p.cliente_id === esperanza.id && p.latitud === 21.5 && p.productos[prodAticama.id] > 0), JSON.stringify(repC.mapa))
+  const rendVend = repC.por_vendedor.find(v => v.vendedor === 'Vendedor Ruta 1')
+  check('F5: reportes: rendimiento del vendedor con visitas', rendVend?.visitas >= 1 && rendVend.visitas_con_venta >= 1 && rendVend.minutos_promedio === 15 && rendVend.total > 0, JSON.stringify(rendVend))
+  check('F5: reportes: por ruta y municipio', repC.por_ruta.some(x => x.ruta === ruta.nombre && x.total > 0) && repC.por_municipio.length > 0)
+  check('F5: reportes: merma aceptada y efectivo de los cortes', repC.merma.aceptada > 0 && repC.merma.por_producto.length > 0 && repC.efectivo.cortes >= 1 && repC.efectivo.esperado > 0, JSON.stringify({ merma: repC.merma, ef: repC.efectivo }))
+  check('F5: reportes: cartera de Aticama', repC.cartera.saldo >= 0 && repC.cartera.mayores.every(m => m.empresa === 'Aticama'), JSON.stringify(repC.cartera))
+  r = await luis.get('/reportes')
+  check('F5: reportes de Luis: solo Litibú', r.status === 200 && r.body.por_producto.every(p => p.empresa === 'Litibú') && !r.body.mapa.some(p => p.productos[prodAticama.id]), JSON.stringify(r.body?.por_producto?.slice(0, 3)))
+  r = await carlos.get('/reportes?desde=2020-01-31&hasta=2020-01-01')
+  check('F5: reportes de un periodo sin ventas (fechas al revés se acomodan)', r.status === 200 && r.body.totales.ventas === 0 && r.body.por_dia.length === 31 && r.body.desde === '2020-01-01')
+  check('F5: Operación y vendedor no ven reportes', (await juanluis.get('/reportes')).status === 403 && (await vendedor.get('/reportes')).status === 403)
+
   // ───────── Bitácora ─────────
   r = await carlos.get('/empresas/bitacora')
   check('Bitácora: Carlos ve cambios con nombre de quien los hizo', r.status === 200 && r.body.some(b => b.tabla === 'insumos' && b.usuario === 'Carlos'), JSON.stringify(r.body?.slice(0, 2)))

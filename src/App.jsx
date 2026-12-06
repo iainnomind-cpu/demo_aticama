@@ -20,6 +20,8 @@ import CobranzaPage from './pages/CobranzaPage'
 import LotesPage from './pages/LotesPage'
 import ComprasPage from './pages/ComprasPage'
 import ProveedoresPage from './pages/ProveedoresPage'
+import VisitasPage from './pages/VisitasPage'
+import ReportesPage from './pages/ReportesPage'
 
 // Si el rol no tiene el módulo, regresa al inicio (la API también lo bloquea)
 function ConPermiso({ modulo, children }) {
@@ -54,6 +56,8 @@ export default function App() {
           <Route path="/lotes"      element={<PrivatePage modulo="lotes"      element={<LotesPage />} />} />
           <Route path="/compras"    element={<PrivatePage modulo="compras"    element={<ComprasPage />} />} />
           <Route path="/proveedores" element={<PrivatePage modulo="proveedores" element={<ProveedoresPage />} />} />
+          <Route path="/visitas"    element={<PrivatePage modulo="visitas"    element={<VisitasPage />} />} />
+          <Route path="/reportes"   element={<PrivatePage modulo="reportes"   element={<ReportesPage />} />} />
           <Route path="/clientes"   element={<PrivatePage modulo="clientes"   element={<ClientesPage />} />} />
           <Route path="/mapa"       element={<PrivatePage modulo="mapa"       element={<MapaPage />} />} />
           <Route path="/rutas"      element={<PrivatePage modulo="rutas"      element={<RutasPage />} />} />

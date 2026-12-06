@@ -57,10 +57,11 @@ export async function getEntregaById(req, res) {
     if (d.productos) d.productos.producto_precios = (d.productos.producto_precios ?? []).filter(p => p.activo)
   }
 
-  const [{ data: incidencias }, { data: abonos }, { data: escalas }] = await Promise.all([
+  const [{ data: incidencias }, { data: abonos }, { data: escalas }, { data: visitas }] = await Promise.all([
     db.from('incidencias').select('id, producto_id, cliente_id, tipo, origen, cantidad, foto_path, notas, estado, empresa_id, created_at, productos(nombre, presentacion), clientes(nombre)').eq('entrega_id', id).order('created_at'),
     db.from('abonos').select('id, cliente_id, empresa_id, monto, pedido_id, created_at, clientes(nombre)').eq('entrega_id', id).order('created_at'),
     db.from('escalas_mayoreo').select('empresa_id, cajas_minimas, descuento_pct, activo').eq('activo', true),
+    db.from('visitas').select('id, id_local, cliente_id, llegada, salida, distancia_m, clientes(nombre)').eq('entrega_id', id).order('llegada'),
   ])
 
   // URL temporal de las fotos de evidencia
@@ -83,7 +84,7 @@ export async function getEntregaById(req, res) {
   const corte = Array.isArray(data.cortes_ruta) ? data.cortes_ruta[0] : data.cortes_ruta
   if (corte?.detalle_empresas) corte.detalle_empresas = corte.detalle_empresas.filter(b => mias.has(b.empresa_id))
 
-  res.json({ ...data, cortes_ruta: corte ?? null, incidencias: incidencias ?? [], abonos: abonos ?? [], escalas: escalas ?? [], saldos })
+  res.json({ ...data, cortes_ruta: corte ?? null, incidencias: incidencias ?? [], abonos: abonos ?? [], escalas: escalas ?? [], visitas: visitas ?? [], saldos })
 }
 
 // { [cliente_id]: { [empresa_id]: { saldo, vencido } } }
