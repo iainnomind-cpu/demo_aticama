@@ -1,4 +1,5 @@
 import { empresaParaCrear, filtrarEmpresa } from '../middleware/roleMiddleware.js'
+import { registrarAjusteManual } from '../lib/operacion.js'
 
 // =======================
 // MARCAS
@@ -98,13 +99,18 @@ export async function createProducto(req, res) {
 
 export async function updateProducto(req, res) {
   const { id } = req.params
+  const campos = soloCampos(req.body)
+  const { data: previo } = 'stock_actual' in campos
+    ? await req.user.supabaseUser.from('productos').select('stock_actual').eq('id', id).maybeSingle()
+    : { data: null }
   const { data, error } = await req.user.supabaseUser
     .from('productos')
-    .update(soloCampos(req.body))
+    .update(campos)
     .eq('id', id)
     .select()
     .single()
   if (error) return res.status(400).json({ error: error.message })
+  if (previo) await registrarAjusteManual({ entidad_tipo: 'PRODUCTO', entidad_id: id, antes: previo.stock_actual, despues: data.stock_actual, usuario_id: req.user.id })
 
   const errPrecios = await guardarPrecios(req.user.supabaseUser, id, req.body.precios)
   if (errPrecios) return res.status(400).json({ error: errPrecios.message })

@@ -1,4 +1,5 @@
 import supabase from '../config/supabaseClient.js'
+import { aplicar, insertar, ajustar, actualizar, insertada, responderError } from '../lib/operacion.js'
 import { empresaParaCrear, filtrarEmpresa } from '../middleware/roleMiddleware.js'
 import { estaBajo } from './alertas_controller.js'
 import { estadoDeCuenta } from '../../../src/utils/precios.js'
@@ -349,50 +350,62 @@ export async function registrarRecepcion(req, res) {
     return res.status(400).json({ error: 'Falta la orden de compra' })
   }
 
+  // Recepción, existencias, costo promedio, lotes, movimientos y avance de la orden: todo junto o nada
   const total = pesos(lineas.reduce((s, l) => s + l.cantidad * l.precio_unitario, 0))
-  const { data: recepcion, error } = await supabase.from('recepciones').insert([{
-    proveedor_id: proveedor.id, orden_id: orden?.id ?? null, fecha, forma_pago: b.forma_pago, total, vence_en,
-    factura: String(b.factura ?? '').trim() || null, notas: String(b.notas ?? '').trim() || null, recibida_por: req.user.id,
-  }]).select().single()
-  if (error) return res.status(400).json({ error: error.message })
-
+  const recepcionId = crypto.randomUUID()
+  const factura = String(b.factura ?? '').trim() || null
+  const origen = `Compra a ${proveedor.nombre}${factura ? ` · nota ${factura}` : ''}`
+  const ops = [insertar('recepciones', {
+    id: recepcionId, proveedor_id: proveedor.id, orden_id: orden?.id ?? null, fecha, forma_pago: b.forma_pago, total, vence_en,
+    factura, notas: String(b.notas ?? '').trim() || null, recibida_por: req.user.id,
+  })]
+  const { data: actuales } = await supabase.from('insumos').select('id, nombre, unidad_medida, stock_actual, costo_unitario, categoria').in('id', lineas.map(l => l.insumo_id))
   const resultado = []
+  const recibido = {}
   for (const l of lineas) {
-    const { data: ins } = await supabase.from('insumos').select('id, nombre, unidad_medida, stock_actual, costo_unitario, categoria').eq('id', l.insumo_id).single()
+    const ins = actuales.find(x => x.id === l.insumo_id)
     const costo = costoPromedio(ins.stock_actual, ins.costo_unitario, l.cantidad, l.precio_unitario)
-    await supabase.from('insumos').update({ stock_actual: redondear(Number(ins.stock_actual) + l.cantidad), costo_unitario: costo }).eq('id', ins.id)
+    ops.push(ajustar('insumos', 'stock_actual', ins.id, l.cantidad))
+    ops.push(actualizar('insumos', ins.id, { costo_unitario: costo }))
 
     // El empaque sin caducidad no necesita lote
-    let lote = null
-    if (ins.categoria !== 'empaque' || l.caduca_en) {
-      const { data } = await supabase.from('lotes').insert([{
-        insumo_id: ins.id, recepcion_id: recepcion.id, fecha_produccion: fecha, caduca_en: l.caduca_en || null,
-        cantidad_inicial: l.cantidad, cantidad_disponible: l.cantidad,
-        notas: `Compra #${recepcion.folio} a ${proveedor.nombre}${recepcion.factura ? ` · nota ${recepcion.factura}` : ''}`,
-      }]).select('id, codigo, caduca_en').single()
-      lote = data
+    const loteId = ins.categoria !== 'empaque' || l.caduca_en ? crypto.randomUUID() : null
+    if (loteId) {
+      ops.push(insertar('lotes', {
+        id: loteId, insumo_id: ins.id, recepcion_id: recepcionId, fecha_produccion: fecha, caduca_en: l.caduca_en || null,
+        cantidad_inicial: l.cantidad, cantidad_disponible: l.cantidad, notas: origen,
+      }))
     }
-    await supabase.from('recepcion_lineas').insert([{
-      recepcion_id: recepcion.id, insumo_id: ins.id, orden_linea_id: l.orden_linea_id || null,
-      cantidad: l.cantidad, precio_unitario: l.precio_unitario, lote_id: lote?.id ?? null,
-    }])
-    await supabase.from('movimientos_inventario').insert([{
+    ops.push(insertar('recepcion_lineas', {
+      recepcion_id: recepcionId, insumo_id: ins.id, orden_linea_id: l.orden_linea_id || null,
+      cantidad: l.cantidad, precio_unitario: l.precio_unitario, lote_id: loteId,
+    }))
+    ops.push(insertar('movimientos_inventario', {
       tipo_movimiento: 'ENTRADA', entidad_tipo: 'INSUMO', entidad_id: ins.id, cantidad: l.cantidad,
-      referencia_id: recepcion.id, usuario_id: req.user.id, lote_id: lote?.id ?? null,
-      notas: `Compra #${recepcion.folio} a ${proveedor.nombre}`,
-    }])
+      referencia_id: recepcionId, usuario_id: req.user.id, lote_id: loteId, notas: origen,
+    }))
     if (l.orden_linea_id) {
-      const ol = orden.orden_compra_lineas.find(x => x.id === l.orden_linea_id)
-      ol.cantidad_recibida = redondear(Number(ol.cantidad_recibida) + l.cantidad)
-      await supabase.from('orden_compra_lineas').update({ cantidad_recibida: ol.cantidad_recibida }).eq('id', ol.id)
+      ops.push(ajustar('orden_compra_lineas', 'cantidad_recibida', l.orden_linea_id, l.cantidad))
+      recibido[l.orden_linea_id] = (recibido[l.orden_linea_id] ?? 0) + l.cantidad
     }
-    resultado.push({ insumo_id: ins.id, nombre: ins.nombre, unidad: ins.unidad_medida, cantidad: l.cantidad, precio_unitario: l.precio_unitario, costo_anterior: Number(ins.costo_unitario), costo_nuevo: costo, lote })
+    resultado.push({ insumo_id: ins.id, nombre: ins.nombre, unidad: ins.unidad_medida, cantidad: l.cantidad, precio_unitario: l.precio_unitario, costo_anterior: Number(ins.costo_unitario), costo_nuevo: costo, loteId })
   }
 
   let estado_orden = null
   if (orden) {
-    estado_orden = orden.orden_compra_lineas.every(ol => Number(ol.cantidad_recibida) >= Number(ol.cantidad)) ? 'recibida' : 'parcial'
-    await supabase.from('ordenes_compra').update({ estado: estado_orden }).eq('id', orden.id)
+    estado_orden = orden.orden_compra_lineas.every(ol => Number(ol.cantidad_recibida) + (recibido[ol.id] ?? 0) >= Number(ol.cantidad)) ? 'recibida' : 'parcial'
+    // Solo si la orden sigue abierta: si otra recepción la cerró, se rechaza esta completa
+    ops.push(actualizar('ordenes_compra', orden.id, { estado: estado_orden }, { donde: { estado: orden.estado }, mensaje: `La orden #${orden.folio} cambió mientras se guardaba; vuelve a intentarlo` }))
+  }
+
+  let guardado
+  try { guardado = await aplicar(ops) } catch (e) { return responderError(res, e) }
+  const recepcion = insertada(guardado, 'recepciones')
+  const lotes = guardado.filter(g => g.tabla === 'lotes').map(g => g.fila)
+  for (const x of resultado) {
+    const lote = lotes.find(l => l.id === x.loteId)
+    x.lote = lote ? { id: lote.id, codigo: lote.codigo, caduca_en: lote.caduca_en } : null
+    delete x.loteId
   }
 
   res.status(201).json({ ...recepcion, total: Number(recepcion.total), proveedor: proveedor.nombre, lineas: resultado, estado_orden })

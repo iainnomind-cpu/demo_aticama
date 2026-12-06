@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { cotizarPedido } from '../../utils/precios'
 import { nombreProducto } from '../../utils/productos'
-import { enviarOGuardar } from '../../services/colaOffline'
+import { enviarOGuardar, useCola } from '../../services/colaOffline'
 import { dinero, clientesDeRuta, ubicacionRapida } from './comun'
 
 // Venta en tienda: elegir cliente, tocar cantidades y cobrar.
@@ -14,6 +14,7 @@ export default function VentaRuta({ entrega, disponibles, onListo }) {
   const [formaPago, setFormaPago] = useState('contado')
   const [enviando, setEnviando] = useState(false)
   const [mensaje, setMensaje] = useState(null)
+  const cola = useCola()
 
   const cliente = clientes.find(c => c.id === clienteId)
   const productos = (entrega.entrega_detalle ?? []).map(d => d.productos)
@@ -30,7 +31,11 @@ export default function VentaRuta({ entrega, disponibles, onListo }) {
   const precioDe = id => cotizado.lineas.find(l => l.producto.id === id)
 
   const saldos = entrega.saldos?.[clienteId] ?? {}
-  const saldoTotal = Object.values(saldos).reduce((s, x) => s + x.saldo, 0)
+  // Lo vendido a crédito sin señal todavía no está en el saldo del servidor: se suma aquí
+  const fiadoSinEnviar = cola
+    .filter(c => !c.error && c.cuerpo?.forma_pago === 'credito' && c.cuerpo?.cliente_id === clienteId && c.ruta?.endsWith('/pedidos'))
+    .reduce((s, c) => s + Number(c.meta?.total ?? 0), 0)
+  const saldoTotal = Object.values(saldos).reduce((s, x) => s + x.saldo, 0) + fiadoSinEnviar
   const vencido = Object.values(saldos).reduce((s, x) => s + x.vencido, 0)
   const sinCredito = !cliente || !(cliente.dias_credito > 0)
   const motivoCredito = !cliente ? '' : sinCredito ? 'Sin crédito autorizado'
@@ -53,7 +58,8 @@ export default function VentaRuta({ entrega, disponibles, onListo }) {
       const r = await enviarOGuardar({
         ruta: `/entregas/${entrega.id}/pedidos`,
         entregaId: entrega.id,
-        descripcion: `Venta a ${cliente.nombre} · ${dinero(cotizado.total)}`,
+        descripcion: `Venta a ${cliente.nombre} · ${dinero(cotizado.total)}${formaPago === 'credito' ? ' a crédito' : ''}`,
+        meta: { total: cotizado.total },
         cuerpo: {
           pedido_id: crypto.randomUUID(),
           cliente_id: cliente.id,
@@ -66,7 +72,7 @@ export default function VentaRuta({ entrega, disponibles, onListo }) {
       setMensaje({
         tipo: 'ok',
         texto: r.enviado
-          ? `Venta registrada: ${dinero(r.data.total)}${formaPago === 'credito' ? ` a crédito (vence ${r.data.vence_en})` : ''}`
+          ? `Venta registrada: ${dinero(r.data.total)}${formaPago === 'credito' ? ` a crédito (vence ${r.data.vence_en})` : ''}${r.data.credito_excepcion ? `. Aviso: ${r.data.credito_excepcion}` : ''}`
           : `Sin señal: la venta de ${dinero(cotizado.total)} quedó guardada en el celular y se enviará sola.`,
       })
       setCantidades({}); setFormaPago('contado'); setClienteId(''); setBusqueda('')

@@ -58,7 +58,16 @@ export default function EntregasPage() {
     if (detalles.length === 0) { setError('Agrega al menos un producto.'); return }
     setSaving(true); setError(null)
     try {
-      await api.post('/entregas', { ...form, detalles })
+      try {
+        await api.post('/entregas', { ...form, detalles })
+      } catch (e) {
+        // Tiene otra ruta sin cerrar: solo se carga si quien carga lo confirma
+        if (e.status !== 409 || !/sin cerrar/.test(e.message)) throw e
+        if (!window.confirm(`${e.message}
+
+¿Cargarle esta de todos modos?`)) return
+        await api.post('/entregas', { ...form, detalles, confirmar_otra_abierta: true })
+      }
       closePanel(); fetchData()
     } catch (e) { setError(e.message) }
     finally { setSaving(false) }

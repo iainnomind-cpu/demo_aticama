@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { api } from '../services/apiClient'
 import { useAuth } from '../contexts/AuthContext'
-import { useCola, useEnLinea, sincronizar, descartar } from '../services/colaOffline'
+import { useCola, useEnLinea, sincronizar, descartar, reintentar } from '../services/colaOffline'
 import { nombreProducto } from '../utils/productos'
 import VentaRuta from '../components/entrega/VentaRuta'
 import CobroRuta from '../components/entrega/CobroRuta'
@@ -70,7 +70,7 @@ export default function EntregaDetallePage() {
 
   const ventasPorPedido = Object.values((entrega.ventas ?? []).reduce((acc, v) => {
     const k = v.pedido_id ?? v.id
-    acc[k] ??= { id: k, cliente: v.clientes?.nombre ?? 'Cliente', forma_pago: v.forma_pago, fecha: v.registrada_en ?? v.created_at, total: 0, lineas: [] }
+    acc[k] ??= { id: k, cliente: v.clientes?.nombre ?? 'Cliente', forma_pago: v.forma_pago, fecha: v.registrada_en ?? v.created_at, excepcion: v.credito_excepcion, total: 0, lineas: [] }
     acc[k].total += Number(v.total)
     acc[k].lineas.push(v)
     return acc
@@ -107,7 +107,12 @@ export default function EntregaDetallePage() {
                 <span className={p.error ? 'text-red-600' : 'text-gray-600'}>
                   {p.descripcion}{p.error ? ` — rechazado: ${p.error}` : ''}
                 </span>
-                {p.error && <button type="button" onClick={() => descartar(p.id)} className="text-gray-400 hover:text-red-600 whitespace-nowrap">Descartar</button>}
+                {p.error && (
+                  <span className="flex gap-2 whitespace-nowrap">
+                    <button type="button" onClick={() => reintentar(p.id).then(cargar)} disabled={!enLinea} className="text-teal-600 font-medium disabled:text-gray-300">Reintentar</button>
+                    <button type="button" onClick={() => { if (window.confirm(`¿Descartar "${p.descripcion}"? No quedará registrado en ningún lado: avisa a la oficina si ya entregaste o cobraste.`)) descartar(p.id) }} className="text-gray-400 hover:text-red-600">Descartar</button>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -195,6 +200,7 @@ export default function EntregaDetallePage() {
                       {p.forma_pago === 'credito' && <span className="ml-1 text-sky-700">· crédito</span>}
                       {' · '}{p.lineas.map(l => `${l.cantidad} ${nombreProducto(l.productos)}${l.tipo_precio !== 'menudeo' ? ` (${l.tipo_precio})` : ''}`).join(', ')}
                     </p>
+                    {p.excepcion && <p className="text-xs text-amber-700 mt-0.5">⚠ {p.excepcion}</p>}
                   </li>
                 ))}
               </ul>

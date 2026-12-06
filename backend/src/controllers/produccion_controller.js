@@ -2,6 +2,7 @@ import supabase from '../config/supabaseClient.js'
 import { filtrarEmpresa } from '../middleware/roleMiddleware.js'
 import { sinCostosParaPlanta } from './insumos_controller.js'
 import { asignarFEFO, hoyMX } from '../../../src/utils/lotes.js'
+import { aplicar, insertar, ajustar, actualizar, insertada, ErrorOperacion } from '../lib/operacion.js'
 
 // Producción por lote:
 // * El dueño produce directo o manda una orden a planta.
@@ -78,50 +79,57 @@ async function planearConsumos(consumos) {
   return { plan, faltantes, costo: redondear(costo) }
 }
 
-async function ejecutarProduccion({ receta_id, producto_id, insumo_id, consumos, esperada, real, orden_id = null, usuario_id, notas }) {
+/**
+ * Descuenta insumos (y sus lotes), registra la producción, crea el lote de lo
+ * producido y deja los movimientos: todo en una sola operación. Si se da una
+ * orden, se cierra en la misma operación (solo si sigue pendiente).
+ */
+async function ejecutarProduccion({ receta_id, producto_id, insumo_id, consumos, esperada, real, orden_id = null, usuario_id, notas, cerrarOrden = false }) {
   const { plan, faltantes, costo } = await planearConsumos(consumos)
   if (faltantes.length) return { error: `Stock insuficiente. ${faltantes.join('; ')}` }
 
-  const { data: produccion, error } = await supabase
-    .from('producciones')
-    .insert([{ receta_id, producto_id, insumo_id, usuario_id, cantidad_producida: real, cantidad_esperada: esperada, costo_total: costo, notas: notas || null, orden_id }])
-    .select()
-    .single()
-  if (error) return { error: error.message }
+  const produccionId = crypto.randomUUID()
+  const loteId = crypto.randomUUID()
+  const articulo_id = producto_id ?? insumo_id
+  const { data: articulo } = await supabase.from(producto_id ? 'productos' : 'insumos').select('empresa_id').eq('id', articulo_id).single()
+  const ops = []
+  if (cerrarOrden) {
+    ops.push(actualizar('ordenes_produccion', orden_id,
+      { estado: 'terminada', cerrada_por: usuario_id, cerrada_en: new Date().toISOString() },
+      { donde: { estado: 'pendiente' }, mensaje: 'La orden ya se cerró' }))
+  }
+  ops.push(insertar('producciones', {
+    id: produccionId, receta_id, producto_id, insumo_id, usuario_id, cantidad_producida: real, cantidad_esperada: esperada,
+    costo_total: costo, notas: notas || null, orden_id,
+  }))
 
   // Insumos: stock, lotes y consumo registrado
   for (const p of plan) {
-    await supabase.from('insumos').update({ stock_actual: redondear(Number(p.ins.stock_actual) - p.cantidad) }).eq('id', p.ins.id)
-    for (const a of p.asignacion.filter(a => a.lote_id)) {
-      const lote = p.lotes.find(l => l.id === a.lote_id)
-      await supabase.from('lotes').update({ cantidad_disponible: redondear(Number(lote.cantidad_disponible) - a.cantidad) }).eq('id', a.lote_id)
-    }
-    await supabase.from('produccion_consumos').insert(p.asignacion.map(a => ({
-      produccion_id: produccion.id, empresa_id: produccion.empresa_id, insumo_id: p.ins.id, lote_id: a.lote_id, cantidad: a.cantidad,
-    })))
-    await supabase.from('movimientos_inventario').insert([{
+    ops.push(ajustar('insumos', 'stock_actual', p.ins.id, -p.cantidad))
+    for (const a of p.asignacion.filter(a => a.lote_id)) ops.push(ajustar('lotes', 'cantidad_disponible', a.lote_id, -a.cantidad))
+    ops.push(insertar('produccion_consumos', p.asignacion.map(a => ({ produccion_id: produccionId, empresa_id: articulo.empresa_id, insumo_id: p.ins.id, lote_id: a.lote_id, cantidad: a.cantidad }))))
+    ops.push(insertar('movimientos_inventario', {
       tipo_movimiento: 'PRODUCCION', entidad_tipo: 'INSUMO', entidad_id: p.ins.id,
-      cantidad: -p.cantidad, referencia_id: produccion.id, usuario_id,
-    }])
+      cantidad: -p.cantidad, referencia_id: produccionId, usuario_id,
+    }))
   }
 
   // Lo producido: stock y lote nuevo (la base pone código y caducidad)
-  const tabla = producto_id ? 'productos' : 'insumos'
-  const articulo_id = producto_id ?? insumo_id
-  const { data: articulo } = await supabase.from(tabla).select('stock_actual').eq('id', articulo_id).single()
-  await supabase.from(tabla).update({ stock_actual: redondear(Number(articulo.stock_actual) + real) }).eq('id', articulo_id)
-  const { data: lote, error: errLote } = await supabase
-    .from('lotes')
-    .insert([{ producto_id, insumo_id, produccion_id: produccion.id, fecha_produccion: hoyMX(), cantidad_inicial: real, cantidad_disponible: real }])
-    .select()
-    .single()
-  if (errLote) return { error: `Se produjo pero no se pudo crear el lote: ${errLote.message}` }
-  await supabase.from('movimientos_inventario').insert([{
+  ops.push(ajustar(producto_id ? 'productos' : 'insumos', 'stock_actual', articulo_id, real))
+  ops.push(insertar('lotes', { id: loteId, producto_id, insumo_id, produccion_id: produccionId, fecha_produccion: hoyMX(), cantidad_inicial: real, cantidad_disponible: real }))
+  ops.push(insertar('movimientos_inventario', {
     tipo_movimiento: 'PRODUCCION', entidad_tipo: producto_id ? 'PRODUCTO' : 'INSUMO', entidad_id: articulo_id,
-    cantidad: real, referencia_id: produccion.id, usuario_id, lote_id: lote.id,
-  }])
+    cantidad: real, referencia_id: produccionId, usuario_id, lote_id: loteId,
+  }))
+  if (orden_id) ops.push(actualizar('ordenes_produccion', orden_id, { produccion_id: produccionId }))
 
-  return { produccion, lote }
+  try {
+    const r = await aplicar(ops)
+    return { produccion: insertada(r, 'producciones'), lote: insertada(r, 'lotes') }
+  } catch (e) {
+    if (e instanceof ErrorOperacion) return { error: e.message, status: e.status }
+    throw e
+  }
 }
 
 function cantidadReal(valor, esperada) {
@@ -147,7 +155,7 @@ export async function registrarProduccion(req, res) {
     receta_id, producto_id: receta.producto_id, insumo_id: receta.insumo_id,
     consumos: consumosDe(receta, multiplicador), esperada, real, usuario_id: req.user.id, notas,
   })
-  if (r.error) return res.status(400).json({ error: r.error })
+  if (r.error) return res.status(r.status ?? 400).json({ error: r.error })
   res.status(201).json({ ...r.produccion, lote: r.lote })
 }
 
@@ -219,26 +227,15 @@ export async function cerrarOrden(req, res) {
   const real = cantidadReal(req.body.cantidad_real, Number(orden.cantidad_esperada))
   if (real === null) return res.status(400).json({ error: 'La cantidad que salió debe ser mayor a 0' })
 
-  // Se aparta primero para que dos personas no la cierren a la vez
-  const { data: apartada } = await supabase
-    .from('ordenes_produccion')
-    .update({ estado: 'terminada', cerrada_por: req.user.id, cerrada_en: new Date().toISOString() })
-    .eq('id', id)
-    .eq('estado', 'pendiente')
-    .select('id')
-  if (!apartada?.length) return res.status(409).json({ error: 'La orden ya se cerró' })
-
+  // La orden se cierra en la misma operación que la producción: si dos personas
+  // la cierran a la vez, la segunda se rechaza completa
   const r = await ejecutarProduccion({
     receta_id: orden.receta_id, producto_id: orden.producto_id, insumo_id: orden.insumo_id,
     consumos: orden.orden_insumos.map(oi => ({ insumo_id: oi.insumo_id, cantidad: Number(oi.cantidad) })),
-    esperada: Number(orden.cantidad_esperada), real, orden_id: id, usuario_id: req.user.id,
+    esperada: Number(orden.cantidad_esperada), real, orden_id: id, usuario_id: req.user.id, cerrarOrden: true,
     notas: [orden.notas, req.body.notas].filter(Boolean).join(' · '),
   })
-  if (r.error) {
-    await supabase.from('ordenes_produccion').update({ estado: 'pendiente', cerrada_por: null, cerrada_en: null }).eq('id', id)
-    return res.status(400).json({ error: r.error })
-  }
-  await supabase.from('ordenes_produccion').update({ produccion_id: r.produccion.id }).eq('id', id)
+  if (r.error) return res.status(r.status ?? 400).json({ error: r.error })
   res.json({ orden_id: id, produccion: sinCostosParaPlanta(req, [r.produccion], 'costo_total')[0], lote: r.lote })
 }
 

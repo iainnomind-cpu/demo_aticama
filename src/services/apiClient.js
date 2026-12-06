@@ -46,7 +46,11 @@ async function request(path, options = {}) {
     throw e
   }
 
-  if (!res.ok) throw new Error(data?.error || 'Error desconocido del servidor')
+  if (!res.ok) {
+    const e = new Error(data?.error || 'Error desconocido del servidor')
+    e.status = res.status
+    throw e
+  }
   return data
 }
 

@@ -1,6 +1,8 @@
 import supabase from '../config/supabaseClient.js'
 import { cotizarPedido, estadoDeCuenta } from '../../../src/utils/precios.js'
-import { asignarFEFO, repartirDevolucion } from '../../../src/utils/lotes.js'
+import { asignarFEFO, repartirDevolucion, hoyMX } from '../../../src/utils/lotes.js'
+import { sumarDias } from '../../../src/utils/compras.js'
+import { aplicar, insertar, ajustar, actualizar, insertada, responderError } from '../lib/operacion.js'
 
 // Las entregas son compartidas: una camioneta lleva productos de las dos empresas.
 // Cada línea de venta queda en la empresa de su producto (lo pone la base de datos).
@@ -44,7 +46,7 @@ export async function getEntregaById(req, res) {
       rutas (nombre, ruta_clientes(clientes(id, nombre, direccion, telefono, tipo_cliente, dias_credito, limite_credito, latitud, longitud))),
       perfiles!distribuidor_id (nombre),
       entrega_detalle (id, cantidad_asignada, cantidad_vendida, cantidad_devuelta, cantidad_merma, productos(${SELECT_PRODUCTO})),
-      ventas (id, pedido_id, cantidad, precio_unitario, total, forma_pago, tipo_precio, empresa_id, created_at, registrada_en, clientes(id, nombre), productos(id, nombre, presentacion)),
+      ventas (id, pedido_id, cantidad, precio_unitario, total, forma_pago, tipo_precio, empresa_id, created_at, registrada_en, credito_excepcion, clientes(id, nombre), productos(id, nombre, presentacion)),
       cortes_ruta (*),
       entrega_lotes (producto_id, cantidad, cantidad_devuelta, orden, lotes (codigo, caduca_en))
     `)
@@ -117,12 +119,26 @@ export async function createEntrega(req, res) {
 
   if (!distribuidor_id || !ruta_id) return res.status(400).json({ error: 'Elige vendedor y ruta' })
   if (!detalles || detalles.length === 0) return res.status(400).json({ error: 'Faltan productos para asignar' })
+  if (new Set(detalles.map(d => d.producto_id)).size !== detalles.length) return res.status(400).json({ error: 'Un producto viene repetido en la carga' })
 
   // 1. El vendedor debe existir y estar activo
   const { data: vendedor } = await supabase
     .from('perfiles').select('id, rol, activo').eq('id', distribuidor_id).single()
   if (!vendedor || !vendedor.activo || vendedor.rol !== 'vendedor') {
     return res.status(400).json({ error: 'El vendedor no existe o está dado de baja' })
+  }
+
+  // Una ruta abierta a la vez: si tiene otra sin cerrar, el corte de esa se
+  // revolvería con esta. Se avisa; quien carga puede confirmar (p. ej. segunda vuelta).
+  if (!req.body.confirmar_otra_abierta) {
+    const { data: abiertas } = await supabase
+      .from('entregas').select('id, rutas(nombre)').eq('distribuidor_id', distribuidor_id).eq('estado', 'EN_RUTA').limit(1)
+    if (abiertas?.length) {
+      return res.status(409).json({
+        error: `Este vendedor tiene abierta la ruta ${abiertas[0].rutas?.nombre ?? ''} sin cerrar. Haz su corte antes de cargarle otra.`,
+        entrega_abierta: abiertas[0].id,
+      })
+    }
   }
 
   // 2. Validar stock con los productos que el usuario puede ver (RLS) y
@@ -145,46 +161,28 @@ export async function createEntrega(req, res) {
     planes.push({ producto_id: d.producto_id, cantidad, fefo, lotes: lotes ?? [] })
   }
 
-  // 3. Crear entrega
-  const { data: entrega, error: errEntrega } = await req.user.supabaseUser
-    .from('entregas')
-    .insert([{ distribuidor_id, ruta_id, abierta_por: usuario_id, estado: 'EN_RUTA' }])
-    .select()
-    .single()
-
-  if (errEntrega) return res.status(400).json({ error: errEntrega.message })
-
-  // 4. Crear detalle, descontar inventario principal y lotes
+  // 3. Entrega, carga, descuento del almacén y de los lotes: todo junto o nada
+  const entregaId = crypto.randomUUID()
+  const ops = [insertar('entregas', { id: entregaId, distribuidor_id, ruta_id, abierta_por: usuario_id, estado: 'EN_RUTA' })]
   const cargados = []
   for (const p of planes) {
-    await supabase.from('entrega_detalle').insert([{
-      entrega_id: entrega.id,
-      producto_id: p.producto_id,
-      cantidad_asignada: p.cantidad
-    }])
-
-    const { data: prod } = await supabase.from('productos').select('stock_actual').eq('id', p.producto_id).single()
-    await supabase.from('productos').update({ stock_actual: Number(prod.stock_actual) - p.cantidad }).eq('id', p.producto_id)
-
+    ops.push(insertar('entrega_detalle', { entrega_id: entregaId, producto_id: p.producto_id, cantidad_asignada: p.cantidad }))
+    ops.push(ajustar('productos', 'stock_actual', p.producto_id, -p.cantidad))
     for (const [orden, a] of p.fefo.asignacion.entries()) {
-      if (a.lote_id) {
-        const lote = p.lotes.find(l => l.id === a.lote_id)
-        await supabase.from('lotes').update({ cantidad_disponible: Number(lote.cantidad_disponible) - a.cantidad }).eq('id', a.lote_id)
-      }
-      await supabase.from('entrega_lotes').insert([{ entrega_id: entrega.id, producto_id: p.producto_id, lote_id: a.lote_id, cantidad: a.cantidad, orden }])
-      await supabase.from('movimientos_inventario').insert([{
-        tipo_movimiento: 'SALIDA',
-        entidad_tipo: 'PRODUCTO',
-        entidad_id: p.producto_id,
-        cantidad: -a.cantidad,
-        referencia_id: entrega.id,
-        lote_id: a.lote_id,
-        usuario_id,
-        notas: a.codigo ? `Asignación a ruta · lote ${a.codigo}` : 'Asignación a ruta'
-      }])
+      if (a.lote_id) ops.push(ajustar('lotes', 'cantidad_disponible', a.lote_id, -a.cantidad))
+      ops.push(insertar('entrega_lotes', { entrega_id: entregaId, producto_id: p.producto_id, lote_id: a.lote_id, cantidad: a.cantidad, orden }))
+      ops.push(insertar('movimientos_inventario', {
+        tipo_movimiento: 'SALIDA', entidad_tipo: 'PRODUCTO', entidad_id: p.producto_id, cantidad: -a.cantidad,
+        referencia_id: entregaId, lote_id: a.lote_id, usuario_id,
+        notas: a.codigo ? `Asignación a ruta · lote ${a.codigo}` : 'Asignación a ruta',
+      }))
       cargados.push({ producto_id: p.producto_id, ...a })
     }
   }
+  let entrega
+  try {
+    entrega = insertada(await aplicar(ops), 'entregas')
+  } catch (e) { return responderError(res, e) }
 
   res.status(201).json({ ...entrega, lotes: cargados })
 }
@@ -211,7 +209,7 @@ const disponibleEn = d => Number(d.cantidad_asignada) - Number(d.cantidad_vendid
  */
 export async function registrarPedido(req, res) {
   const { id: entrega_id } = req.params
-  const { pedido_id, cliente_id, forma_pago = 'contado', registrada_en, latitud, longitud } = req.body
+  const { pedido_id, cliente_id, forma_pago = 'contado', registrada_en, latitud, longitud, sin_senal } = req.body
   const lineas = (req.body.lineas ?? []).filter(l => Number(l.cantidad) > 0)
 
   if (!pedido_id || !UUID.test(pedido_id)) return res.status(400).json({ error: 'Falta el folio del pedido' })
@@ -261,23 +259,38 @@ export async function registrarPedido(req, res) {
     escalas: escalas ?? [],
   })
 
+  // Hora de la venta: la del celular si es creíble (una venta sin señal llega después)
+  const momento = registrada_en && !isNaN(Date.parse(registrada_en)) && Date.parse(registrada_en) <= Date.now() + 5 * 60000
+    ? registrada_en : null
+
   // Crédito: el cliente debe tenerlo, sin saldo vencido y dentro de su límite
   let vence_en = null
+  let credito_excepcion = null
   if (forma_pago === 'credito') {
-    if (!(cliente.dias_credito > 0)) return res.status(400).json({ error: `${cliente.nombre} no tiene crédito autorizado` })
-    const saldos = (await saldosDeClientes(supabase, [cliente.id]))[cliente.id] ?? {}
-    const totalesEmpresa = {}
-    for (const l of cotizado.lineas) totalesEmpresa[l.producto.empresa_id] = (totalesEmpresa[l.producto.empresa_id] ?? 0) + l.total
-    for (const [empresa, total] of Object.entries(totalesEmpresa)) {
-      const s = saldos[empresa] ?? { saldo: 0, vencido: 0 }
-      if (s.vencido > 0) return res.status(400).json({ error: `${cliente.nombre} tiene $${s.vencido.toFixed(2)} vencidos. Cobra antes de dar más crédito.` })
-      if (cliente.limite_credito != null && s.saldo + total > Number(cliente.limite_credito)) {
-        return res.status(400).json({ error: `Rebasa el límite de crédito de ${cliente.nombre} ($${Number(cliente.limite_credito).toFixed(2)}). Saldo actual: $${s.saldo.toFixed(2)}` })
+    let problema = null
+    if (!(cliente.dias_credito > 0)) problema = `${cliente.nombre} no tiene crédito autorizado`
+    else {
+      const saldos = (await saldosDeClientes(supabase, [cliente.id]))[cliente.id] ?? {}
+      const totalesEmpresa = {}
+      for (const l of cotizado.lineas) totalesEmpresa[l.producto.empresa_id] = (totalesEmpresa[l.producto.empresa_id] ?? 0) + l.total
+      for (const [empresa, total] of Object.entries(totalesEmpresa)) {
+        const s = saldos[empresa] ?? { saldo: 0, vencido: 0 }
+        if (s.vencido > 0) { problema = `${cliente.nombre} tiene $${s.vencido.toFixed(2)} vencidos. Cobra antes de dar más crédito.`; break }
+        if (cliente.limite_credito != null && s.saldo + total > Number(cliente.limite_credito)) {
+          problema = `Rebasa el límite de crédito de ${cliente.nombre} ($${Number(cliente.limite_credito).toFixed(2)}). Saldo actual: $${s.saldo.toFixed(2)}`
+          break
+        }
       }
     }
-    const fecha = new Date()
-    fecha.setDate(fecha.getDate() + Number(cliente.dias_credito))
-    vence_en = fecha.toISOString().slice(0, 10)
+    if (problema) {
+      // Con señal se detiene la venta. Sin señal el producto ya se entregó:
+      // rechazarla solo borraría el registro (y parecería faltante del vendedor).
+      // Se guarda marcada para que la oficina la revise.
+      if (!sin_senal) return res.status(400).json({ error: problema })
+      credito_excepcion = `Vendida sin señal: ${problema}`
+    }
+    // Se cuenta desde el día de la venta en México (no en UTC: después de las 6 pm sería mañana)
+    vence_en = sumarDias(hoyMX(momento ? new Date(momento) : new Date()), Number(cliente.dias_credito) || 0)
   }
 
   const conUbicacion = Math.abs(Number(latitud)) <= 90 && Math.abs(Number(longitud)) <= 180 && latitud != null && longitud != null
@@ -290,27 +303,35 @@ export async function registrarPedido(req, res) {
     tipo_precio: l.tipo_precio,
     forma_pago,
     vence_en,
-    registrada_en: registrada_en && !isNaN(Date.parse(registrada_en)) ? registrada_en : null,
+    credito_excepcion,
+    registrada_en: momento,
     latitud: conUbicacion ? latitud : null,
     longitud: conUbicacion ? longitud : null,
   }))
 
-  // Todas las líneas en un solo insert: o se guardan todas o ninguna (RLS valida la entrega)
-  const { error: errVenta } = await req.user.supabaseUser.from('ventas').insert(filas)
-  if (errVenta) return res.status(400).json({ error: errVenta.message })
-
-  // Descontar de la camioneta (el vendedor no escribe directo en entrega_detalle)
-  for (const l of cotizado.lineas) {
-    const d = porProducto[l.producto.id]
-    await supabase.from('entrega_detalle')
-      .update({ cantidad_vendida: Number(d.cantidad_vendida) + l.cantidad })
-      .eq('id', d.id)
+  // Venta y descuento de la camioneta juntos. La entrega debe seguir en ruta y la
+  // base no deja vender más de lo que trae, aunque lleguen dos pedidos a la vez.
+  try {
+    await aplicar([
+      actualizar('entregas', entrega_id, { estado: 'EN_RUTA' }, { donde: { estado: 'EN_RUTA' }, mensaje: 'La entrega ya se cerró' }),
+      // Primero la venta: si el mismo pedido llega dos veces a la vez, el segundo choca aquí
+      insertar('ventas', filas),
+      ...cotizado.lineas.map(l => ajustar('entrega_detalle', 'cantidad_vendida', porProducto[l.producto.id].id, l.cantidad)),
+    ])
+  } catch (e) {
+    // Llegó el mismo pedido dos veces al mismo tiempo: ya quedó guardado
+    if (/Ya estaba registrado/.test(e.message)) {
+      const { data: guardadas } = await supabase.from('ventas').select('total').eq('pedido_id', pedido_id)
+      return res.status(200).json({ duplicado: true, pedido_id, total: redondear((guardadas ?? []).reduce((s, v) => s + Number(v.total), 0)) })
+    }
+    return responderError(res, e)
   }
 
   res.status(201).json({
     pedido_id,
     forma_pago,
     vence_en,
+    credito_excepcion,
     total: cotizado.total,
     lineas: cotizado.lineas.map(l => ({ producto_id: l.producto.id, cantidad: l.cantidad, precio_unitario: l.precio_unitario, tipo_precio: l.tipo_precio, total: l.total })),
   })
@@ -395,14 +416,24 @@ export async function registrarIncidencia(req, res) {
     if (errFoto) return res.status(400).json({ error: `No se pudo guardar la foto: ${errFoto.message}` })
   }
 
-  const { data, error } = await supabase.from('incidencias').insert([{
-    entrega_id, producto_id, cliente_id: cliente_id || null, tipo, origen,
-    cantidad: Number(cantidad), foto_path, notas: notas || null, id_local, reportada_por: req.user.id,
-  }]).select().single()
-  if (error) return res.status(400).json({ error: error.message })
-
-  if (origen === 'camioneta') {
-    await supabase.from('entrega_detalle').update({ cantidad_merma: Number(d.cantidad_merma ?? 0) + Number(cantidad) }).eq('id', d.id)
+  // Incidencia y merma de la camioneta juntas
+  let data
+  try {
+    data = insertada(await aplicar([
+      actualizar('entregas', entrega_id, { estado: 'EN_RUTA' }, { donde: { estado: 'EN_RUTA' }, mensaje: 'La entrega ya se cerró' }),
+      insertar('incidencias', {
+        entrega_id, producto_id, cliente_id: cliente_id || null, tipo, origen,
+        cantidad: Number(cantidad), foto_path, notas: notas || null, id_local, reportada_por: req.user.id,
+      }),
+      ...(origen === 'camioneta' ? [ajustar('entrega_detalle', 'cantidad_merma', d.id, Number(cantidad))] : []),
+    ]), 'incidencias')
+  } catch (e) {
+    if (/Ya estaba registrado/.test(e.message)) {
+      const { data: previa } = await supabase.from('incidencias').select('id').eq('id_local', id_local).maybeSingle()
+      return res.status(200).json({ duplicado: true, id: previa?.id })
+    }
+    if (foto_path) await supabase.storage.from(BUCKET_INCIDENCIAS).remove([foto_path])
+    return responderError(res, e)
   }
   res.status(201).json(data)
 }
@@ -420,7 +451,7 @@ export async function cerrarEntrega(req, res) {
   const decisiones = Object.fromEntries((req.body.incidencias ?? []).map(i => [i.id, i.estado]))
   const usuario_id = req.user.id
 
-  const { data: entrega } = await req.user.supabaseUser.from('entregas').select('id, estado, distribuidor_id').eq('id', entrega_id).single()
+  const { data: entrega } = await req.user.supabaseUser.from('entregas').select('id, estado, distribuidor_id').eq('id', entrega_id).maybeSingle()
   if (!entrega) return res.status(404).json({ error: 'Entrega no encontrada.' })
   if (entrega.estado === 'CERRADA') return res.status(400).json({ error: 'Ya está cerrada.' })
 
@@ -432,16 +463,44 @@ export async function cerrarEntrega(req, res) {
   if (detalles.some(d => !mias.has(d.productos.empresa_id))) {
     return res.status(403).json({ error: 'Esta ruta lleva producto de otra empresa: el corte lo hace Operación.' })
   }
+
+  // Se aparta la ruta: desde aquí ya no entran ventas y un segundo cierre se rechaza
+  const cerrada_en = new Date().toISOString()
+  try {
+    await aplicar([actualizar('entregas', entrega_id, { estado: 'CERRADA', cerrada_en, cerrada_por: usuario_id },
+      { donde: { estado: 'EN_RUTA' }, mensaje: 'La ruta ya se está cerrando o ya se cerró' })])
+  } catch (e) { return responderError(res, e) }
+
+  // Si algo falla, la ruta regresa a "en ruta" como estaba: no queda nada a medias
+  try {
+    const { ops, cargos, corte } = await planearCierre({ entrega, entrega_id, decisiones, devoluciones, efectivo_por_empresa, efectivo_entregado, notas_cierre, usuario_id })
+    const resultado = await aplicar(ops)
+    return res.json({ message: 'Ruta cerrada con éxito', corte: insertada(resultado, 'cortes_ruta') ?? corte, cargos })
+  } catch (e) {
+    await aplicar([actualizar('entregas', entrega_id, { estado: 'EN_RUTA', cerrada_en: null, cerrada_por: null }, { donde: { estado: 'CERRADA', cerrada_en }, exigir: false })])
+      .catch(() => { /* no se pudo regresar: queda cerrada sin corte y se ve en la pantalla */ })
+    if (e.status) return res.status(e.status).json({ error: e.message })
+    throw e
+  }
+}
+
+/** Calcula el corte con la ruta ya apartada (ya no cambian ventas ni existencias de la camioneta). */
+async function planearCierre({ entrega, entrega_id, decisiones, devoluciones, efectivo_por_empresa, efectivo_entregado, notas_cierre, usuario_id }) {
+  const falla = mensaje => Object.assign(new Error(mensaje), { status: 400 })
+  const [{ data: detalles }, { data: lotesCargados }, { data: empresas }] = await Promise.all([
+    supabase.from('entrega_detalle')
+      .select('id, producto_id, cantidad_asignada, cantidad_vendida, cantidad_devuelta, cantidad_merma, productos(id, nombre, presentacion, precio_venta, empresa_id)')
+      .eq('entrega_id', entrega_id),
+    supabase.from('entrega_lotes').select('id, producto_id, lote_id, cantidad, cantidad_devuelta, orden').eq('entrega_id', entrega_id),
+    supabase.from('empresas').select('id, nombre'),
+  ])
   const devPorProducto = Object.fromEntries((devoluciones ?? []).map(d => [d.producto_id, Number(d.cantidad_devuelta) || 0]))
-  const { data: lotesCargados } = await supabase.from('entrega_lotes')
-    .select('id, producto_id, lote_id, cantidad, cantidad_devuelta, orden').eq('entrega_id', entrega_id)
   for (const d of detalles) {
     const dev = devPorProducto[d.producto_id] ?? 0
-    if (dev < 0 || dev > disponibleEn(d)) return res.status(400).json({ error: `Devolución inválida de ${d.productos.nombre}: máximo ${disponibleEn(d)}` })
+    if (dev < 0 || dev > disponibleEn(d)) throw falla(`Devolución inválida de ${d.productos.nombre}: máximo ${disponibleEn(d)}`)
   }
 
-  // Bloques por empresa
-  const { data: empresas } = await supabase.from('empresas').select('id, nombre')
+  const ops = []
   const bloques = {}
   const bloque = e => (bloques[e] ??= {
     empresa_id: e, empresa: empresas.find(x => x.id === e)?.nombre ?? '',
@@ -450,29 +509,26 @@ export async function cerrarEntrega(req, res) {
   })
   const cargos = []
 
-  // 1. Devoluciones (regresan al almacén) y producto que no regresó
+  // 1. Devoluciones (regresan al almacén y a su lote) y producto que no regresó
   for (const d of detalles) {
     const dev = devPorProducto[d.producto_id] ?? 0
     const faltan = disponibleEn(d) - dev
     const b = bloque(d.productos.empresa_id)
     if (dev > 0) {
-      await supabase.from('entrega_detalle').update({ cantidad_devuelta: Number(d.cantidad_devuelta) + dev }).eq('id', d.id)
-      const { data: prod } = await supabase.from('productos').select('stock_actual').eq('id', d.producto_id).single()
-      await supabase.from('productos').update({ stock_actual: Number(prod.stock_actual) + dev }).eq('id', d.producto_id)
-      await supabase.from('movimientos_inventario').insert([{
+      ops.push(ajustar('entrega_detalle', 'cantidad_devuelta', d.id, dev))
+      ops.push(ajustar('productos', 'stock_actual', d.producto_id, dev))
+      ops.push(insertar('movimientos_inventario', {
         tipo_movimiento: 'ENTRADA', entidad_tipo: 'PRODUCTO', entidad_id: d.producto_id,
         cantidad: dev, referencia_id: entrega_id, usuario_id, notas: 'Devolución de ruta',
-      }])
-      // Regresa a su lote: lo que queda en la camioneta es de los últimos lotes cargados
+      }))
+      // Lo que queda en la camioneta es de los últimos lotes cargados
       const suyos = (lotesCargados ?? []).filter(l => l.producto_id === d.producto_id)
         .map(l => ({ ...l, cantidad: Number(l.cantidad) - Number(l.cantidad_devuelta) }))
       for (const r of repartirDevolucion(suyos, dev)) {
         if (!(r.devuelta > 0)) continue
+        ops.push(ajustar('entrega_lotes', 'cantidad_devuelta', r.id, r.devuelta))
         const c = suyos.find(x => x.id === r.id)
-        await supabase.from('entrega_lotes').update({ cantidad_devuelta: Number(c.cantidad_devuelta) + r.devuelta }).eq('id', c.id)
-        if (!c.lote_id) continue
-        const { data: lote } = await supabase.from('lotes').select('cantidad_disponible').eq('id', c.lote_id).single()
-        await supabase.from('lotes').update({ cantidad_disponible: Number(lote.cantidad_disponible) + r.devuelta }).eq('id', c.lote_id)
+        if (c.lote_id) ops.push(ajustar('lotes', 'cantidad_disponible', c.lote_id, r.devuelta))
       }
     }
     if (faltan > 0) {
@@ -486,19 +542,20 @@ export async function cerrarEntrega(req, res) {
   const { data: incidencias } = await supabase.from('incidencias')
     .select('id, producto_id, tipo, origen, cantidad, foto_path, estado, empresa_id, productos(nombre, presentacion, precio_venta)')
     .eq('entrega_id', entrega_id).eq('estado', 'pendiente')
+  const revisada_en = new Date().toISOString()
   for (const inc of incidencias ?? []) {
     const estado = ['aceptada', 'rechazada'].includes(decisiones[inc.id]) ? decisiones[inc.id] : (inc.foto_path ? 'aceptada' : 'rechazada')
-    await supabase.from('incidencias').update({ estado, revisada_por: usuario_id, revisada_en: new Date().toISOString() }).eq('id', inc.id)
+    ops.push(actualizar('incidencias', inc.id, { estado, revisada_por: usuario_id, revisada_en }, { donde: { estado: 'pendiente' }, mensaje: 'Una incidencia cambió mientras se cerraba' }))
     const monto = redondear(Number(inc.cantidad) * Number(inc.productos.precio_venta))
     const b = bloque(inc.empresa_id)
     const nombre = [inc.productos.nombre, inc.productos.presentacion].filter(Boolean).join(' ')
     if (estado === 'aceptada') {
       b.merma_aceptada = redondear(b.merma_aceptada + monto)
-      await supabase.from('movimientos_inventario').insert([{
+      ops.push(insertar('movimientos_inventario', {
         tipo_movimiento: 'SALIDA', entidad_tipo: 'PRODUCTO', entidad_id: inc.producto_id, cantidad: 0,
         referencia_id: entrega_id, usuario_id,
         notas: `${inc.tipo === 'caducado' ? 'Caducado' : 'Dañado'} (${inc.origen}): ${inc.cantidad} pzas. Sin reingreso a almacén`,
-      }])
+      }))
     } else if (inc.origen === 'camioneta') {
       b.merma_rechazada = redondear(b.merma_rechazada + monto)
       cargos.push({ empresa_id: inc.empresa_id, monto, concepto: `${inc.tipo === 'caducado' ? 'Caducado' : 'Dañado'} sin evidencia: ${inc.cantidad} × ${nombre}` })
@@ -543,25 +600,14 @@ export async function cerrarEntrega(req, res) {
 
   const total_ventas_esperado = redondear(lista.reduce((s, b) => s + b.esperado, 0))
   const efectivo_total = redondear(lista.reduce((s, b) => s + b.efectivo, 0))
-
-  const { data: corte, error: corteErr } = await req.user.supabaseUser
-    .from('cortes_ruta')
-    .insert([{
-      entrega_id, total_ventas_esperado, efectivo_entregado: efectivo_total,
-      diferencia: redondear(efectivo_total - total_ventas_esperado), notas_cierre, detalle_empresas: lista,
-    }])
-    .select()
-    .single()
-  if (corteErr) return res.status(400).json({ error: corteErr.message })
-
-  // 5. Faltantes a cargo del vendedor (ya se validó quién cierra)
-  if (cargos.length) {
-    await supabase.from('cargos_vendedor').insert(cargos.map(c => ({ ...c, vendedor_id: entrega.distribuidor_id, entrega_id })))
+  const corte = {
+    entrega_id, total_ventas_esperado, efectivo_entregado: efectivo_total,
+    diferencia: redondear(efectivo_total - total_ventas_esperado), notas_cierre: notas_cierre || null, detalle_empresas: lista,
   }
+  ops.push(insertar('cortes_ruta', corte))
 
-  await req.user.supabaseUser.from('entregas').update({
-    estado: 'CERRADA', cerrada_en: new Date().toISOString(), cerrada_por: usuario_id,
-  }).eq('id', entrega_id)
+  // 5. Faltantes a cargo del vendedor
+  if (cargos.length) ops.push(insertar('cargos_vendedor', cargos.map(c => ({ ...c, vendedor_id: entrega.distribuidor_id, entrega_id }))))
 
-  res.json({ message: 'Ruta cerrada con éxito', corte, cargos })
+  return { ops, cargos, corte }
 }

@@ -445,7 +445,8 @@ export async function iniciar({ puerto = PUERTO, silencioso = false } = {}) {
     const argsSql = (nombres ?? []).filter(n => n in args).map(n => {
       const tipo = tipos[nombres.indexOf(n)]
       let v = args[n]
-      if (Array.isArray(v)) v = '{' + v.map(x => `"${String(x).replace(/["\\]/g, '\\$&')}"`).join(',') + '}'
+      if (/^jsonb?$/.test(tipo)) v = JSON.stringify(v)
+      else if (Array.isArray(v)) v = '{' + v.map(x => `"${String(x).replace(/["\\]/g, '\\$&')}"`).join(',') + '}'
       else v = valorPg(v)
       params.push(v)
       return `${q(n)} => $${params.length}::${tipo}`

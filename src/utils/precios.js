@@ -76,7 +76,8 @@ export function estadoDeCuenta(cargos, abonos, hoy = new Date()) {
     const resta = redondear(total - pagado)
     if (resta > 0) pendientes.push({ ...c, resta })
   }
-  const hoyTxt = hoy.toISOString().slice(0, 10)
+  // Fecha de hoy en México: a las 8 pm lo que vence hoy todavía no está vencido
+  const hoyTxt = hoy.toLocaleDateString('en-CA', { timeZone: 'America/Mexico_City' })
   const vencido = redondear(pendientes.filter(p => p.vence_en && p.vence_en < hoyTxt).reduce((s, p) => s + p.resta, 0))
   const saldo = redondear(pendientes.reduce((s, p) => s + p.resta, 0) - porAplicar)
   return { saldo, vencido, pendientes, a_favor: porAplicar > 0 ? porAplicar : 0 }

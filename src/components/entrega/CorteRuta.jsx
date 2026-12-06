@@ -24,6 +24,14 @@ export default function CorteRuta({ entrega, hayAjenas, onCerrada }) {
   const mias = new Set((perfil?.empresas ?? []).map(e => e.id))
   const ajenas = empresas.filter(e => !mias.has(e))
 
+  // Ventas a crédito que llegaron sin señal y el cliente ya no tenía crédito
+  const excepciones = Object.values((entrega.ventas ?? []).filter(v => v.credito_excepcion).reduce((acc, v) => {
+    const k = v.pedido_id ?? v.id
+    acc[k] ??= { pedido: k, cliente: v.clientes?.nombre ?? 'Cliente', motivo: v.credito_excepcion.replace(/^Vendida sin señal: /, ''), total: 0 }
+    acc[k].total += Number(v.total)
+    return acc
+  }, {}))
+
   const bloques = empresas.map(e => {
     const ventas = (entrega.ventas ?? []).filter(v => v.empresa_id === e)
     const contado = redondear(ventas.filter(v => v.forma_pago !== 'credito').reduce((s, v) => s + Number(v.total), 0))
@@ -80,6 +88,17 @@ export default function CorteRuta({ entrega, hayAjenas, onCerrada }) {
         <p className="text-xs text-gray-400">Al cerrar, lo devuelto regresa al almacén y lo que no cuadre queda como faltante del vendedor.</p>
       </div>
       {error && <div className="alert-error mx-0">{error}</div>}
+      <p className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">
+        Antes de cerrar, pide al vendedor que abra su entrega con señal: si su celular dice "por enviar", espera a que se mande. Lo que llegue después del cierre se rechaza.
+      </p>
+      {excepciones.length > 0 && (
+        <div className="text-xs bg-amber-50 border border-amber-200 text-amber-800 rounded-lg px-3 py-2">
+          <p className="font-semibold mb-1">Crédito dado sin señal, por revisar</p>
+          <ul className="space-y-0.5">
+            {excepciones.map(v => <li key={v.pedido}>{v.cliente}: {dinero(v.total)} · {v.motivo}</li>)}
+          </ul>
+        </div>
+      )}
 
       <section>
         <h3 className="text-sm font-semibold text-gray-800 mb-2">1. Producto que regresa</h3>

@@ -1,5 +1,6 @@
 import { empresaParaCrear, filtrarEmpresa } from '../middleware/roleMiddleware.js'
 import { estaBajo } from './alertas_controller.js'
+import { registrarAjusteManual } from '../lib/operacion.js'
 
 const CAMPOS_EDITABLES = ['nombre', 'unidad_medida', 'stock_actual', 'stock_minimo', 'costo_unitario', 'categoria', 'vida_util_dias', 'proveedor_id', 'presentacion_compra', 'contenido_compra']
 export const CATEGORIAS_INSUMO = ['materia_prima', 'empaque', 'intermedio']
@@ -62,6 +63,9 @@ export async function updateInsumo(req, res) {
     const malProveedor = actual && await proveedorInvalido(req, campos.proveedor_id, actual.empresa_id)
     if (malProveedor) return res.status(400).json({ error: malProveedor })
   }
+  const { data: previo } = 'stock_actual' in campos
+    ? await req.user.supabaseUser.from('insumos').select('stock_actual').eq('id', id).maybeSingle()
+    : { data: null }
   const { data, error } = await req.user.supabaseUser
     .from('insumos')
     .update(campos)
@@ -69,6 +73,7 @@ export async function updateInsumo(req, res) {
     .select()
     .single()
   if (error) return res.status(400).json({ error: error.message })
+  if (previo) await registrarAjusteManual({ entidad_tipo: 'INSUMO', entidad_id: id, antes: previo.stock_actual, despues: data.stock_actual, usuario_id: req.user.id })
   res.json(data)
 }
 

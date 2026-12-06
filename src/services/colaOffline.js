@@ -2,26 +2,46 @@
 // Ventas, cobros e incidencias se guardan en el celular y se mandan solos al
 // recuperar la conexión. Cada envío lleva su folio (pedido_id / id_local), así
 // que si se manda dos veces el servidor no lo duplica.
+// Cada envío es de quien lo hizo: si otra persona entra en el mismo celular,
+// no se manda con su sesión ni lo ve.
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { api } from './apiClient'
 
 const CLAVE = 'cola_envios_v1'
 const oyentes = new Set()
 let enviando = false
+let usuario = null // quien tiene la sesión abierta
 
 function leer() {
   try { return JSON.parse(localStorage.getItem(CLAVE) ?? '[]') } catch { return [] }
 }
 let cache = leer()
+let propios = []
+
+function filtrar() {
+  // Los de antes de guardar el usuario se quedan con quien entre
+  propios = usuario ? cache.filter(x => !x.usuario || x.usuario === usuario) : []
+  oyentes.forEach(fn => fn())
+}
+filtrar()
 
 function guardar(lista) {
   cache = lista
-  localStorage.setItem(CLAVE, JSON.stringify(lista))
-  oyentes.forEach(fn => fn())
+  try { localStorage.setItem(CLAVE, JSON.stringify(lista)) } catch { /* lleno */ }
+  filtrar()
 }
 
+/** Lo llama la sesión al entrar y salir. */
+export function setUsuarioCola(id) {
+  if (id === usuario) return
+  usuario = id ?? null
+  filtrar()
+  if (usuario) sincronizar()
+}
+
+/** Envíos pendientes de quien tiene la sesión. */
 export function pendientes() {
-  return cache
+  return propios
 }
 
 /**
@@ -30,7 +50,7 @@ export function pendientes() {
  * Un error del servidor (datos inválidos) se lanza: no tiene caso reintentarlo.
  * encolar: va directo a la cola (para que no se adelante a algo que sigue pendiente).
  */
-export async function enviarOGuardar({ ruta, cuerpo, descripcion, entregaId, encolar = false }) {
+export async function enviarOGuardar({ ruta, cuerpo, descripcion, entregaId, encolar = false, meta = null }) {
   if (!encolar && navigator.onLine !== false) {
     try {
       const data = await api.post(ruta, cuerpo)
@@ -39,21 +59,27 @@ export async function enviarOGuardar({ ruta, cuerpo, descripcion, entregaId, enc
       if (!e.sinConexion) throw e
     }
   }
-  guardar([...cache, { id: crypto.randomUUID(), ruta, cuerpo, descripcion, entregaId, creado: new Date().toISOString(), error: null }])
+  // sin_senal: el servidor sabe que se hizo sin poder consultarle (p. ej. el crédito)
+  guardar([...cache, {
+    id: crypto.randomUUID(), usuario, ruta, cuerpo: { ...cuerpo, sin_senal: true }, descripcion, entregaId, meta,
+    creado: new Date().toISOString(), error: null,
+  }])
   return { enviado: false }
 }
 
 /** Intenta mandar todo lo pendiente, en orden. */
 export async function sincronizar() {
-  if (enviando || cache.length === 0) return
+  if (enviando || propios.length === 0) return
   enviando = true
   try {
-    for (const item of [...cache]) {
+    for (const item of [...propios]) {
+      if (item.error) continue // rechazado: espera a que lo revise el vendedor
       try {
         await api.post(item.ruta, item.cuerpo)
         guardar(cache.filter(x => x.id !== item.id))
       } catch (e) {
-        if (e.sinConexion) break // sigue sin señal: se reintenta después
+        // Sin señal, sesión vencida o servidor caído: se reintenta después
+        if (e.sinConexion || e.status === 401 || e.status >= 500) break
         // El servidor lo rechazó (p. ej. ya no hay producto): se deja marcado para revisarlo
         guardar(cache.map(x => x.id === item.id ? { ...x, error: e.message } : x))
       }
@@ -67,11 +93,17 @@ export function descartar(id) {
   guardar(cache.filter(x => x.id !== id))
 }
 
+/** Vuelve a intentar uno que se rechazó (p. ej. después de que la oficina lo arregló). */
+export function reintentar(id) {
+  guardar(cache.map(x => x.id === id ? { ...x, error: null } : x))
+  return sincronizar()
+}
+
 // Reintentos automáticos: al volver la señal y cada 30 segundos
 if (typeof window !== 'undefined') {
   window.addEventListener('online', () => sincronizar())
   setInterval(() => { if (navigator.onLine !== false) sincronizar() }, 30000)
-  window.addEventListener('storage', e => { if (e.key === CLAVE) { cache = leer(); oyentes.forEach(fn => fn()) } })
+  window.addEventListener('storage', e => { if (e.key === CLAVE) { cache = leer(); filtrar() } })
 }
 
 function suscribir(fn) {

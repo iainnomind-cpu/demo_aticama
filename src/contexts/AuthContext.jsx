@@ -1,6 +1,17 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import supabase from '../lib/supabase'
 import { EMPRESA_KEY } from '../services/apiClient'
+import { setUsuarioCola } from '../services/colaOffline'
+
+// Lo que el celular guarda para trabajar sin señal (datos de la ruta, perfil,
+// visita en curso). Se borra al salir para que quien entre después no lo vea.
+const GUARDADOS = /^(entrega_cache_|perfil_cache_|visita_abierta_)/
+
+function borrarGuardados() {
+  try {
+    Object.keys(localStorage).filter(k => GUARDADOS.test(k)).forEach(k => localStorage.removeItem(k))
+  } catch { /* sin almacenamiento */ }
+}
 
 const AuthContext = createContext(null)
 
@@ -18,6 +29,7 @@ export function AuthProvider({ children }) {
   useEffect(() => {
     // Recuperar sesión inicial
     supabase.auth.getSession().then(async ({ data: { session } }) => {
+      setUsuarioCola(session?.user?.id ?? null)
       if (session) {
         setUser(session.user)
         await fetchPerfil(session.user.id)
@@ -28,6 +40,7 @@ export function AuthProvider({ children }) {
     // Suscribirse a cambios de sesión
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       setUser(session?.user ?? null)
+      setUsuarioCola(session?.user?.id ?? null)
       if (session?.user) {
         await fetchPerfil(session.user.id)
       } else {
@@ -82,7 +95,11 @@ export function AuthProvider({ children }) {
 
   async function logout() {
     setEmpresaActiva(null)
+    setUsuarioCola(null)
+    borrarGuardados()
     await supabase.auth.signOut()
+    // Una pantalla abierta pudo guardar algo mientras se cerraba la sesión
+    borrarGuardados()
   }
 
   const tieneRol = (...roles) => roles.includes(perfil?.rol)

@@ -645,7 +645,7 @@ try {
   check('F3: el lote muestra lo que va en ruta', Number(loteEnRuta?.cantidad_disponible) === 60 && loteEnRuta.en_ruta === 140, JSON.stringify(loteEnRuta))
   r = await vendedor.get(`/entregas/${ent3.id}`)
   check('F3: el vendedor ve qué lotes lleva', r.body?.entrega_lotes?.some(l => l.lotes?.codigo === loteSalsa.codigo && Number(l.cantidad) === 140), JSON.stringify(r.body?.entrega_lotes))
-  check('F3: no deja cargar más de lo que hay', (await juanluis.post('/entregas', { distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: salsaF3.id, cantidad_asignada: 61 }] })).status === 400)
+  check('F3: no deja cargar más de lo que hay', (await juanluis.post('/entregas', { confirmar_otra_abierta: true, distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: salsaF3.id, cantidad_asignada: 61 }] })).status === 400)
   r = await vendedor.post(`/entregas/${ent3.id}/pedidos`, { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, forma_pago: 'contado', lineas: [{ producto_id: salsaF3.id, cantidad: 100 }] })
   const totalF3 = r.body?.total
   check('F3: se vende de la camioneta', r.status === 201, JSON.stringify(r.body))
@@ -895,6 +895,88 @@ try {
   r = await carlos.get('/reportes?desde=2020-01-31&hasta=2020-01-01')
   check('F5: reportes de un periodo sin ventas (fechas al revés se acomodan)', r.status === 200 && r.body.totales.ventas === 0 && r.body.por_dia.length === 31 && r.body.desde === '2020-01-01')
   check('F5: Operación y vendedor no ven reportes', (await juanluis.get('/reportes')).status === 403 && (await vendedor.get('/reportes')).status === 403)
+
+  // ───────── Correcciones de la revisión ─────────
+  // 1. Nadie escribe directo en ventas, entregas ni cortes; el crédito solo lo cambian dueño o administración
+  let d1 = await vendedor.sb.from('ventas').insert([{ entrega_id: ent5.id, cliente_id: esperanza.id, producto_id: prodAticama.id, cantidad: 500, precio_unitario: 0.01, total: 5, forma_pago: 'credito' }]).select()
+  check('Rev: el vendedor no mete ventas directo a la base', !!d1.error || !d1.data?.length, JSON.stringify(d1.data))
+  d1 = await carlos.sb.from('entregas').update({ distribuidor_id: v2id }).eq('id', ent5.id).select('id')
+  check('Rev: el dueño no cambia entregas directo', !!d1.error || !d1.data?.length, JSON.stringify(d1.data))
+  d1 = await juanluis.sb.from('cortes_ruta').update({ diferencia: 0 }).neq('id', '00000000-0000-0000-0000-000000000000').select('id')
+  check('Rev: Operación no cambia cortes directo', !!d1.error || !d1.data?.length, JSON.stringify(d1.data))
+  d1 = await juanluis.sb.from('clientes').update({ dias_credito: 90, limite_credito: 999999 }).eq('id', distribuidora.id).select('dias_credito')
+  check('Rev: Operación no da crédito directo en la base', !!d1.error || !d1.data?.length, JSON.stringify(d1.data))
+  d1 = await juanluis.sb.from('clientes').update({ notas: 'Abre a las 8' }).eq('id', distribuidora.id).select('notas')
+  check('Rev: Operación sí edita otros datos del cliente', !d1.error && d1.data?.[0]?.notas === 'Abre a las 8', d1.error?.message)
+  d1 = await carlos.sb.from('clientes').update({ dias_credito: 15 }).eq('id', distribuidora.id).select('dias_credito')
+  check('Rev: el dueño sí da crédito', !d1.error && d1.data?.[0]?.dias_credito === 15, d1.error?.message)
+
+  // 2. Fechas en hora de México
+  const cargoHoy = [{ total: 100, created_at: '2026-11-06T12:00:00Z', vence_en: '2026-12-06' }]
+  check('Rev: a las 8 pm lo que vence hoy no está vencido', estadoDeCuenta(cargoHoy, [], new Date('2026-12-07T02:00:00Z')).vencido === 0)
+  check('Rev: al día siguiente sí está vencido', estadoDeCuenta(cargoHoy, [], new Date('2026-12-07T07:00:00Z')).vencido === 100)
+  r = await vendedor.post(`/entregas/${ent5.id}/pedidos`, { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, forma_pago: 'credito', lineas: [{ producto_id: prodAticama.id, cantidad: 1 }] })
+  const diasEsperanza = (await carlos.get('/clientes')).body.find(c => c.id === esperanza.id).dias_credito
+  check('Rev: la venta a crédito vence contando desde hoy en México', r.status === 201 && diasEsperanza > 0 && r.body.vence_en === sumarDias(hoyMX(), diasEsperanza), JSON.stringify(r.body))
+
+  // 3. Existencias: sin repetidos, sin negativos y sin pisarse
+  const stockRev = Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual)
+  r = await juanluis.post('/entregas', { confirmar_otra_abierta: true, distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: prodAticama.id, cantidad_asignada: 1 }, { producto_id: prodAticama.id, cantidad_asignada: 1 }] })
+  check('Rev: no se carga dos veces el mismo producto', r.status === 400 && /repetido/.test(r.body.error), JSON.stringify(r.body))
+  check('Rev: el almacén no se movió', Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual) === stockRev)
+  r = await juanluis.post('/entregas', { distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: prodAticama.id, cantidad_asignada: 4 }] })
+  check('Rev: avisa si el vendedor tiene otra ruta sin cerrar', r.status === 409 && /sin cerrar/.test(r.body.error) && !!r.body.entrega_abierta, JSON.stringify(r.body))
+  check('Rev: y no movió el almacén', Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual) === stockRev)
+  r = await juanluis.post('/entregas', { confirmar_otra_abierta: true, distribuidor_id: vendedorId1, ruta_id: ruta.id, detalles: [{ producto_id: prodAticama.id, cantidad_asignada: 4 }] })
+  const entRev = r.body
+  const dosPedidos = await Promise.all([1, 2].map(() => vendedor.post(`/entregas/${entRev.id}/pedidos`, { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, forma_pago: 'contado', lineas: [{ producto_id: prodAticama.id, cantidad: 3 }] })))
+  const vendidoRev = Number((await vendedor.get(`/entregas/${entRev.id}`)).body.entrega_detalle[0].cantidad_vendida)
+  check('Rev: dos ventas al mismo tiempo no venden más de lo que trae la camioneta', dosPedidos.filter(x => x.status === 201).length === 1 && vendidoRev === 3, JSON.stringify(dosPedidos.map(x => [x.status, x.body?.error])) + ` vendido ${vendidoRev}`)
+  const pedidoDoble = { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, forma_pago: 'contado', lineas: [{ producto_id: prodAticama.id, cantidad: 1 }] }
+  const reenvios = await Promise.all([1, 2].map(() => vendedor.post(`/entregas/${entRev.id}/pedidos`, pedidoDoble)))
+  check('Rev: el mismo pedido enviado dos veces a la vez se guarda una sola vez', reenvios.some(x => x.status === 201) && reenvios.every(x => x.status === 201 || x.body?.duplicado)
+    && Number((await vendedor.get(`/entregas/${entRev.id}`)).body.entrega_detalle[0].cantidad_vendida) === 4, JSON.stringify(reenvios.map(x => x.status)))
+  await carlos.put(`/productos/${prodAticama.id}`, { stock_actual: stockRev - 4 + 7 })
+  const { data: ajusteRev } = await carlos.sb.from('movimientos_inventario').select('tipo_movimiento, cantidad, notas').eq('entidad_id', prodAticama.id).eq('tipo_movimiento', 'AJUSTE')
+  check('Rev: corregir la existencia a mano deja el ajuste', ajusteRev?.some(m => Number(m.cantidad) === 7), JSON.stringify(ajusteRev))
+
+  // 5. Crédito dado sin señal: no se pierde, queda marcado
+  await carlos.put(`/clientes/${esperanza.id}`, { limite_credito: 0.01 })
+  const fiado = { cliente_id: esperanza.id, forma_pago: 'credito', lineas: [{ producto_id: prodAticama.id, cantidad: 1 }] }
+  r = await vendedor.post(`/entregas/${ent5.id}/pedidos`, { ...fiado, pedido_id: crypto.randomUUID() })
+  check('Rev: con señal, rebasar el límite detiene la venta', r.status === 400 && /límite/.test(r.body.error), JSON.stringify(r.body))
+  const ayer = new Date(Date.now() - 86400000).toISOString()
+  r = await vendedor.post(`/entregas/${ent5.id}/pedidos`, { ...fiado, pedido_id: crypto.randomUUID(), sin_senal: true, registrada_en: ayer })
+  check('Rev: sin señal se guarda, marcada para revisar', r.status === 201 && /^Vendida sin señal: Rebasa/.test(r.body.credito_excepcion ?? ''), JSON.stringify(r.body))
+  check('Rev: el vencimiento cuenta desde el día de la venta', r.body.vence_en === sumarDias(hoyMX(new Date(ayer)), Number(esperanza.dias_credito ?? 15)) || r.body.vence_en === sumarDias(hoyMX(new Date(ayer)), 15), r.body.vence_en)
+  check('Rev: la oficina ve la marca en la entrega', (await juanluis.get(`/entregas/${ent5.id}`)).body.ventas?.some(v => /sin señal/.test(v.credito_excepcion ?? '')))
+  await carlos.put(`/clientes/${esperanza.id}`, { limite_credito: 1000 })
+
+  // 4. Todo o nada: cierre de ruta y producción
+  const stockAntesCierre = Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual)
+  r = await vendedor.get(`/entregas/${ent5.id}`)
+  const enCamioneta5 = r.body.entrega_detalle.filter(d => d.productos).map(d => ({ producto_id: d.productos.id, disp: Number(d.cantidad_asignada) - Number(d.cantidad_vendida) - Number(d.cantidad_devuelta) - Number(d.cantidad_merma) }))
+  r = await juanluis.post(`/entregas/${ent5.id}/cerrar`, { devoluciones: enCamioneta5.map(d => ({ producto_id: d.producto_id, cantidad_devuelta: d.disp + 1 })), efectivo_entregado: 0 })
+  check('Rev: un cierre con devolución inválida se rechaza', r.status === 400 && /Devolución inválida/.test(r.body.error), JSON.stringify(r.body))
+  r = await vendedor.get(`/entregas/${ent5.id}`)
+  check('Rev: y la ruta sigue en ruta, sin cambios', r.body.estado === 'EN_RUTA' && !r.body.cortes_ruta
+    && Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual) === stockAntesCierre, r.body.estado)
+  const cierreDoble = { devoluciones: enCamioneta5.map(d => ({ producto_id: d.producto_id, cantidad_devuelta: d.disp })), efectivo_entregado: 0 }
+  const dosCierres = await Promise.all([juanluis.post(`/entregas/${ent5.id}/cerrar`, cierreDoble), juanluis.post(`/entregas/${ent5.id}/cerrar`, cierreDoble)])
+  const devAticama = enCamioneta5.find(d => d.producto_id === prodAticama.id)?.disp ?? 0
+  check('Rev: dos cierres al mismo tiempo: uno entra y el otro se rechaza', dosCierres.filter(x => x.status === 200).length === 1 && dosCierres.some(x => x.status === 409 || x.status === 400), JSON.stringify(dosCierres.map(x => [x.status, x.body?.error])))
+  check('Rev: la devolución regresa una sola vez al almacén', Number((await carlos.get('/productos')).body.find(p => p.id === prodAticama.id).stock_actual) === stockAntesCierre + devAticama)
+  check('Rev: no se vende en una ruta cerrada', (await vendedor.post(`/entregas/${ent5.id}/pedidos`, { pedido_id: crypto.randomUUID(), cliente_id: esperanza.id, lineas: [{ producto_id: prodAticama.id, cantidad: 1 }] })).status === 400)
+
+  const insRev = async () => { const l = (await carlos.get('/insumos')).body; return { chile: Number(l.find(i => i.id === chileF3.id).stock_actual), pasta: Number(l.find(i => i.id === pastaF3.id).stock_actual) } }
+  if ((await insRev()).chile < 60) await carlos.put(`/insumos/${chileF3.id}`, { stock_actual: (await insRev()).chile + 100 })
+  r = await carlos.post('/produccion/ordenes', { receta_id: recetaPasta.id, multiplicador: 1 })
+  const ordenRev = r.body
+  const antesRev = await insRev()
+  const dosOrdenes = await Promise.all([planta.post(`/produccion/ordenes/${ordenRev.id}/cerrar`, {}), carlos.post(`/produccion/ordenes/${ordenRev.id}/cerrar`, {})])
+  const despuesRev = await insRev()
+  check('Rev: una orden cerrada por dos personas a la vez produce una sola vez', dosOrdenes.filter(x => x.status === 200).length === 1 && dosOrdenes.some(x => x.status === 409)
+    && antesRev.chile - despuesRev.chile === 50 && despuesRev.pasta - antesRev.pasta === 40, JSON.stringify(dosOrdenes.map(x => [x.status, x.body?.error])) + ` ${JSON.stringify(antesRev)} → ${JSON.stringify(despuesRev)}`)
 
   // ───────── Bitácora ─────────
   r = await carlos.get('/empresas/bitacora')

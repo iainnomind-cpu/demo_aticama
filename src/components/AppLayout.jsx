@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import CampanaAlertas from './CampanaAlertas'
+import { pendientes } from '../services/colaOffline'
 
 // Mapa de módulos por rol (la base de datos aplica los mismos permisos)
 export const NAV_ROL = {
@@ -56,6 +57,8 @@ export default function AppLayout({ children }) {
     : (empresas.find(e => e.id === empresaActiva)?.nombre ?? 'Aticama · Litibú')
 
   async function handleLogout() {
+    const n = pendientes().length
+    if (n > 0 && !window.confirm(`Tienes ${n === 1 ? 'un envío' : `${n} envíos`} sin mandar (ventas, cobros o incidencias). Se quedan guardados en este celular y se mandarán cuando vuelvas a entrar con tu usuario. ¿Salir de todos modos?`)) return
     await logout()
     navigate('/login')
   }
