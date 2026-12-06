@@ -1,13 +1,15 @@
-import { NavLink, useNavigate } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { NavLink, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
+import CampanaAlertas from './CampanaAlertas'
 
-// Mapa de módulos por rol
-const NAV_ROL = {
-  admin:       ['insumos', 'productos', 'recetas', 'produccion', 'clientes', 'rutas', 'entregas'],
-  compras:     ['insumos'],
-  cocina:      ['insumos', 'recetas', 'produccion'],
-  ventas:      ['clientes', 'rutas', 'entregas'],
-  distribuidor:['entregas'],
+// Mapa de módulos por rol (la base de datos aplica los mismos permisos)
+export const NAV_ROL = {
+  dueno:          ['insumos', 'productos', 'recetas', 'produccion', 'lotes', 'clientes', 'mapa', 'rutas', 'entregas', 'cobranza', 'usuarios', 'bitacora'],
+  administracion: ['insumos', 'productos', 'produccion', 'lotes', 'clientes', 'mapa', 'entregas', 'cobranza'],
+  operacion:      ['clientes', 'mapa', 'rutas', 'entregas', 'lotes', 'cobranza'],
+  produccion:     ['insumos', 'produccion', 'lotes'],
+  vendedor:       ['entregas', 'clientes', 'mapa', 'cobranza'],
 }
 
 const NAV_CONFIG = {
@@ -15,25 +17,39 @@ const NAV_CONFIG = {
   productos:  { label: 'Productos',  icon: <IconProductos />,  path: '/productos' },
   recetas:    { label: 'Recetas',    icon: <IconRecetas />,    path: '/recetas' },
   produccion: { label: 'Producción', icon: <IconProduccion />, path: '/produccion' },
+  lotes:      { label: 'Lotes',      icon: <IconLotes />,      path: '/lotes' },
   clientes:   { label: 'Clientes',   icon: <IconClientes />,   path: '/clientes' },
+  mapa:       { label: 'Mapa',       icon: <IconMapa />,       path: '/mapa' },
   rutas:      { label: 'Rutas',      icon: <IconRutas />,      path: '/rutas' },
   entregas:   { label: 'Entregas',   icon: <IconEntregas />,   path: '/entregas' },
+  cobranza:   { label: 'Cobranza',   icon: <IconCobranza />,   path: '/cobranza' },
+  usuarios:   { label: 'Usuarios',   icon: <IconUsuarios />,   path: '/usuarios' },
+  bitacora:   { label: 'Bitácora',   icon: <IconBitacora />,   path: '/bitacora' },
 }
 
-const ROL_BADGE = {
-  admin:       { label: 'Administrador', color: 'bg-violet-500' },
-  compras:     { label: 'Compras',       color: 'bg-amber-500' },
-  cocina:      { label: 'Cocina',        color: 'bg-orange-500' },
-  ventas:      { label: 'Ventas',        color: 'bg-blue-500' },
-  distribuidor:{ label: 'Distribuidor',  color: 'bg-teal-500' },
+export const ROL_BADGE = {
+  dueno:          { label: 'Dueño',          color: 'bg-violet-500' },
+  administracion: { label: 'Administración', color: 'bg-amber-500' },
+  operacion:      { label: 'Operación',      color: 'bg-blue-500' },
+  produccion:     { label: 'Producción',     color: 'bg-orange-500' },
+  vendedor:       { label: 'Vendedor',       color: 'bg-teal-500' },
 }
 
 export default function AppLayout({ children }) {
-  const { perfil, logout } = useAuth()
+  const { perfil, logout, empresaActiva, setEmpresaActiva } = useAuth()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
+  // En el celular el menú se abre con el botón de arriba
+  const [menuAbierto, setMenuAbierto] = useState(false)
+  useEffect(() => { setMenuAbierto(false) }, [pathname])
 
-  const modulos = (NAV_ROL[perfil?.rol] ?? []).map(k => NAV_CONFIG[k])
+  const modulos = (NAV_ROL[perfil?.rol] ?? []).map(k =>
+    k === 'cobranza' && perfil?.rol === 'vendedor' ? { ...NAV_CONFIG[k], label: 'Mis faltantes' } : NAV_CONFIG[k])
   const badge = ROL_BADGE[perfil?.rol] ?? { label: perfil?.rol, color: 'bg-gray-500' }
+  const empresas = perfil?.empresas ?? []
+  const nombreEmpresa = empresas.length === 1
+    ? empresas[0].nombre
+    : (empresas.find(e => e.id === empresaActiva)?.nombre ?? 'Aticama · Litibú')
 
   async function handleLogout() {
     await logout()
@@ -42,8 +58,11 @@ export default function AppLayout({ children }) {
 
   return (
     <div className="flex h-screen bg-[#f4f6f9] overflow-hidden">
+      {/* Fondo oscuro detrás del menú abierto (celular) */}
+      {menuAbierto && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setMenuAbierto(false)} aria-hidden="true" />}
+
       {/* ── SIDEBAR ── */}
-      <aside className="w-60 flex-shrink-0 bg-[#0f1e3d] flex flex-col">
+      <aside id="menu-principal" className={`w-60 flex-shrink-0 bg-[#0f1e3d] flex flex-col fixed inset-y-0 left-0 z-40 transition-transform md:static md:translate-x-0 ${menuAbierto ? 'translate-x-0' : '-translate-x-full'}`}>
         {/* Logo */}
         <div className="px-5 py-5 border-b border-white/10">
           <div className="flex items-center gap-2">
@@ -53,11 +72,33 @@ export default function AppLayout({ children }) {
                 <circle cx="12" cy="12" r="3"/>
               </svg>
             </div>
-            <div>
-              <p className="text-white font-bold text-base leading-none">Aticama</p>
-              <p className="text-white/40 text-[10px] mt-0.5">Mariscos Nayarit</p>
+            <div className="min-w-0 flex-1">
+              <p className="text-white font-bold text-base leading-none truncate">{nombreEmpresa}</p>
+              <p className="text-white/40 text-[10px] mt-0.5">Sistema de operación</p>
             </div>
+            {perfil && perfil.rol !== 'vendedor' && <CampanaAlertas empresaActiva={empresaActiva} />}
           </div>
+
+          {/* Selector de empresa: solo para quien pertenece a las dos y administra
+              datos (al vendedor no le sirve: vende de ambas en la misma ruta) */}
+          {empresas.length > 1 && perfil?.rol !== 'vendedor' && (
+            <div className="mt-4">
+              <label htmlFor="empresa-activa" className="block text-[10px] font-semibold text-white/30 uppercase tracking-wider mb-1">
+                Empresa
+              </label>
+              <select
+                id="empresa-activa"
+                value={empresaActiva ?? ''}
+                onChange={e => setEmpresaActiva(e.target.value || null)}
+                className="w-full bg-white/5 border border-white/10 text-white text-sm rounded-lg px-2.5 py-1.5 focus:outline-none focus:border-teal-400"
+              >
+                <option value="" className="text-gray-900">Todas</option>
+                {empresas.map(e => (
+                  <option key={e.id} value={e.id} className="text-gray-900">{e.nombre}</option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         {/* Navigation */}
@@ -130,9 +171,20 @@ export default function AppLayout({ children }) {
       </aside>
 
       {/* ── MAIN CONTENT ── */}
-      <main className="flex-1 overflow-y-auto">
-        {children}
-      </main>
+      {/* Al cambiar de empresa se vuelve a montar la página para recargar sus datos */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Barra superior solo en celular */}
+        <header className="md:hidden flex items-center gap-3 px-4 h-12 bg-[#0f1e3d] text-white flex-shrink-0">
+          <button type="button" onClick={() => setMenuAbierto(true)} aria-label="Abrir menú" aria-controls="menu-principal" aria-expanded={menuAbierto}
+            className="w-9 h-9 -ml-2 flex items-center justify-center rounded-lg hover:bg-white/10">
+            <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"><path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+          <p className="font-semibold text-sm truncate">{nombreEmpresa}</p>
+        </header>
+        <main key={empresaActiva ?? 'todas'} className="flex-1 overflow-y-auto">
+          {children}
+        </main>
+      </div>
     </div>
   )
 }
@@ -188,11 +240,49 @@ function IconRutas() {
     </svg>
   )
 }
+function IconMapa() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+    </svg>
+  )
+}
+function IconUsuarios() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"/>
+    </svg>
+  )
+}
+function IconBitacora() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
+    </svg>
+  )
+}
 function IconEntregas() {
   return (
     <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
       <path strokeLinecap="round" strokeLinejoin="round" d="M9 17a2 2 0 11-4 0 2 2 0 014 0zM19 17a2 2 0 11-4 0 2 2 0 014 0z"/>
       <path strokeLinecap="round" strokeLinejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0"/>
+    </svg>
+  )
+}
+
+function IconLotes() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/>
+    </svg>
+  )
+}
+
+function IconCobranza() {
+  return (
+    <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2">
+      <path strokeLinecap="round" strokeLinejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/>
     </svg>
   )
 }

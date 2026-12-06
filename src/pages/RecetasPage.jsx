@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { api } from '../services/apiClient'
 
-const EMPTY_FORM = { producto_id: '', nombre: '', descripcion: '', rendimiento: 1 }
+const EMPTY_FORM = { produce: 'producto', producto_id: '', insumo_id: '', nombre: '', descripcion: '', rendimiento: 1 }
 const EMPTY_ING = { insumo_id: '', cantidad_requerida: 0 }
 
 export default function RecetasPage() {
@@ -16,6 +16,7 @@ export default function RecetasPage() {
   const [ingredientes, setIngredientes] = useState([])
   const [nuevoIng, setNuevoIng] = useState(EMPTY_ING)
   const [expandedId, setExpandedId] = useState(null)
+  const [editingId, setEditingId] = useState(null)
 
   useEffect(() => { fetchData() }, [])
 
@@ -31,11 +32,22 @@ export default function RecetasPage() {
   }
 
   function openPanel() {
-    setForm({ ...EMPTY_FORM, producto_id: productos[0]?.id || '' })
+    setForm({ ...EMPTY_FORM, producto_id: productos[0]?.id || '', insumo_id: '' })
     setIngredientes([])
+    setEditingId(null)
     setPanel(true)
   }
-  function closePanel() { setPanel(false); setIngredientes([]); setForm(EMPTY_FORM) }
+  function openEdit(receta) {
+    setForm({ produce: receta.insumo_id ? 'intermedio' : 'producto', producto_id: receta.producto_id || '', insumo_id: receta.insumo_id || '', nombre: receta.nombre, descripcion: receta.descripcion || '', rendimiento: receta.rendimiento })
+    setIngredientes(receta.receta_insumos.map(ri => ({ insumo_id: ri.insumos.id, cantidad_requerida: Number(ri.cantidad_requerida) })))
+    setEditingId(receta.id)
+    setPanel(true)
+  }
+  function closePanel() { setPanel(false); setIngredientes([]); setForm(EMPTY_FORM); setEditingId(null) }
+
+  function cambiarCantidad(insumo_id, cantidad) {
+    setIngredientes(ingredientes.map(i => i.insumo_id === insumo_id ? { ...i, cantidad_requerida: cantidad } : i))
+  }
 
   function addIngrediente() {
     if (!nuevoIng.insumo_id || nuevoIng.cantidad_requerida <= 0) return
@@ -49,10 +61,17 @@ export default function RecetasPage() {
 
   async function handleSubmit(e) {
     e.preventDefault()
+    if (!form.nombre.trim()) { setError('Escribe el nombre de la receta.'); return }
     if (ingredientes.length === 0) { setError('Agrega al menos un insumo a la receta.'); return }
+    if (ingredientes.some(i => !(i.cantidad_requerida > 0))) { setError('Cada insumo necesita una cantidad mayor a 0.'); return }
     setSaving(true); setError(null)
     try {
-      await api.post('/recetas', { ...form, insumos_detalle: ingredientes })
+      const { produce, ...datos } = form
+      const body = { ...datos, producto_id: produce === 'producto' ? datos.producto_id : null, insumo_id: produce === 'intermedio' ? datos.insumo_id : null, insumos_detalle: ingredientes }
+      if (produce === 'intermedio' && !datos.insumo_id) { setError('Elige qué intermedio produce la receta.'); setSaving(false); return }
+      if (produce === 'intermedio' && ingredientes.some(i => i.insumo_id === datos.insumo_id)) { setError('El intermedio no puede ser ingrediente de su propia receta.'); setSaving(false); return }
+      if (editingId) await api.put(`/recetas/${editingId}`, body)
+      else await api.post('/recetas', body)
       closePanel(); fetchData()
     } catch (e) { setError(e.message) }
     finally { setSaving(false) }
@@ -119,12 +138,18 @@ export default function RecetasPage() {
                       <div>
                         <p className="font-semibold text-gray-900">{receta.nombre}</p>
                         <p className="text-sm text-gray-400">
-                          Produce <span className="text-teal-600 font-medium">{receta.rendimiento} × {receta.productos?.nombre}</span>
+                          Produce <span className="text-teal-600 font-medium">{receta.intermedio ? `${receta.rendimiento} ${receta.intermedio.unidad_medida} de ${receta.intermedio.nombre} (intermedio)` : `${receta.rendimiento} × ${receta.productos?.nombre}`}</span>
                           {' · '}{receta.receta_insumos?.length || 0} insumos
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); openEdit(receta) }}
+                        className="btn-icon" title="Editar receta"
+                      >
+                        <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                      </button>
                       <button
                         onClick={(e) => { e.stopPropagation(); handleDelete(receta.id) }}
                         className="btn-icon hover:!text-red-500 hover:!bg-red-50" title="Dar de baja"
@@ -160,8 +185,8 @@ export default function RecetasPage() {
           <div className="panel">
             <div className="panel-header">
               <div>
-                <p className="panel-title">Nueva receta</p>
-                <p className="text-xs text-gray-400">Define los materiales necesarios</p>
+                <p className="panel-title">{editingId ? 'Editar receta' : 'Nueva receta'}</p>
+                <p className="text-xs text-gray-400">{editingId ? 'Ajusta cantidades, rendimiento o insumos' : 'Define los materiales necesarios'}</p>
               </div>
               <button onClick={closePanel} className="btn-icon">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -171,22 +196,40 @@ export default function RecetasPage() {
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Datos principales */}
               <div className="space-y-3">
-                <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Producto a fabricar</p>
-                <div>
-                  <label className="label">Producto terminado *</label>
-                  <select className="input" required value={form.producto_id} onChange={e => setForm({...form, producto_id: e.target.value})}>
-                    {productos.map(p => <option key={p.id} value={p.id}>{p.nombre}</option>)}
-                  </select>
+                <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Qué produce</p>
+                <div className="flex rounded-lg border border-gray-200 overflow-hidden text-sm" role="group" aria-label="Qué produce la receta">
+                  {[['producto', 'Producto terminado'], ['intermedio', 'Intermedio (pasta, granel)']].map(([k, t]) => (
+                    <button key={k} type="button" disabled={!!editingId} aria-pressed={form.produce === k} onClick={() => setForm({ ...form, produce: k })}
+                      className={`flex-1 px-3 py-2 disabled:cursor-not-allowed ${form.produce === k ? 'bg-gray-900 text-white' : 'text-gray-600'}`}>{t}</button>
+                  ))}
                 </div>
+                {form.produce === 'producto' ? (
+                  <div>
+                    <label className="label" htmlFor="receta-producto">Producto terminado *</label>
+                    <select id="receta-producto" className="input" required value={form.producto_id} disabled={!!editingId} onChange={e => setForm({...form, producto_id: e.target.value})}>
+                      {productos.map(p => <option key={p.id} value={p.id}>{p.nombre}{p.presentacion ? ` ${p.presentacion}` : ''}</option>)}
+                    </select>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="label" htmlFor="receta-intermedio">Intermedio que produce *</label>
+                    <select id="receta-intermedio" className="input" required value={form.insumo_id} disabled={!!editingId} onChange={e => setForm({...form, insumo_id: e.target.value})}>
+                      <option value="">Elige el insumo…</option>
+                      {insumos.map(i => <option key={i.id} value={i.id}>{i.nombre} ({i.unidad_medida}){i.categoria === 'intermedio' ? ' · intermedio' : ''}</option>)}
+                    </select>
+                    <p className="text-xs text-gray-400 mt-1">Ej. pasta de chile: se guarda en tanque con su lote y luego entra en otras recetas. Si no existe, créalo en Insumos.</p>
+                  </div>
+                )}
+                {editingId && <p className="text-xs text-gray-400">Lo que produce no se cambia; para otro, crea otra receta.</p>}
                 <div>
                   <label className="label">Nombre de la receta *</label>
                   <input className="input" required value={form.nombre} placeholder="Ej. Salsa Roja 1KG" onChange={e => setForm({...form, nombre: e.target.value})} />
                 </div>
                 <div>
-                  <label className="label">Rendimiento (unidades) *</label>
+                  <label className="label">Rendimiento por lote ({form.produce === 'intermedio' ? (insumos.find(i => i.id === form.insumo_id)?.unidad_medida ?? 'unidades') : 'piezas'}) *</label>
                   <input className="input" type="number" step="any" min="0.1" required value={form.rendimiento}
                     onChange={e => setForm({...form, rendimiento: parseFloat(e.target.value)||1})} />
-                  <p className="text-xs text-gray-400 mt-1">Cuántas unidades de producto genera un lote de esta receta.</p>
+                  <p className="text-xs text-gray-400 mt-1">{form.produce === 'intermedio' ? 'Cuánto sale de un lote (ej. kilos de pasta de 50 kg de chile).' : 'Cuántas piezas genera un lote de esta receta.'}</p>
                 </div>
                 <div>
                   <label className="label">Descripción</label>
@@ -222,7 +265,10 @@ export default function RecetasPage() {
                           <p className="text-xs text-gray-400">{getInsumoUnidad(ing.insumo_id)}</p>
                         </div>
                         <div className="flex items-center gap-3">
-                          <span className="font-semibold text-sm text-gray-800">{ing.cantidad_requerida}</span>
+                          <input className="input-sm w-20 text-right" type="number" step="any" min="0.001"
+                            aria-label={`Cantidad de ${getInsumoName(ing.insumo_id)}`}
+                            value={ing.cantidad_requerida || ''}
+                            onChange={e => cambiarCantidad(ing.insumo_id, parseFloat(e.target.value) || 0)} />
                           <button type="button" onClick={() => setIngredientes(ingredientes.filter(i => i.insumo_id !== ing.insumo_id))}
                             className="text-red-400 hover:text-red-600 text-xs">✕</button>
                         </div>
@@ -239,7 +285,7 @@ export default function RecetasPage() {
             <div className="px-5 py-4 border-t border-gray-100 flex gap-2">
               <button type="button" onClick={closePanel} className="btn-secondary flex-1">Cancelar</button>
               <button onClick={handleSubmit} disabled={saving || ingredientes.length === 0} className="btn-primary flex-1">
-                {saving ? 'Guardando...' : 'Crear receta'}
+                {saving ? 'Guardando...' : editingId ? 'Guardar cambios' : 'Crear receta'}
               </button>
             </div>
           </div>

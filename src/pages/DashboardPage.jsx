@@ -19,29 +19,33 @@ function KpiCard({ label, value, sub, colorBg, colorIcon, icon }) {
 }
 
 const ACCESOS = {
-  admin:       [
+  dueno: [
     { label: 'Registrar Insumo',   path: '/insumos',    color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
     { label: 'Ver Productos',      path: '/productos',  color: 'bg-violet-50 text-violet-700 border-violet-100 hover:bg-violet-100' },
     { label: 'Nueva Producción',   path: '/produccion', color: 'bg-orange-50 text-orange-700 border-orange-100 hover:bg-orange-100' },
     { label: 'Gestionar Clientes', path: '/clientes',   color: 'bg-teal-50 text-teal-700 border-teal-100 hover:bg-teal-100' },
     { label: 'Abrir Ruta',         path: '/entregas',   color: 'bg-green-50 text-green-700 border-green-100 hover:bg-green-100' },
-    { label: 'Configurar Rutas',   path: '/rutas',      color: 'bg-pink-50 text-pink-700 border-pink-100 hover:bg-pink-100' },
+    { label: 'Usuarios',           path: '/usuarios',   color: 'bg-pink-50 text-pink-700 border-pink-100 hover:bg-pink-100' },
   ],
-  compras: [
-    { label: 'Ver Insumos', path: '/insumos', color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
+  administracion: [
+    { label: 'Ver Insumos',   path: '/insumos',   color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
+    { label: 'Ver Productos', path: '/productos', color: 'bg-violet-50 text-violet-700 border-violet-100 hover:bg-violet-100' },
+    { label: 'Ver Entregas',  path: '/entregas',  color: 'bg-green-50 text-green-700 border-green-100 hover:bg-green-100' },
   ],
-  cocina: [
-    { label: 'Ver Insumos',      path: '/insumos',    color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
-    { label: 'Ver Recetas',      path: '/recetas',    color: 'bg-violet-50 text-violet-700 border-violet-100 hover:bg-violet-100' },
-    { label: 'Nueva Producción', path: '/produccion', color: 'bg-orange-50 text-orange-700 border-orange-100 hover:bg-orange-100' },
-  ],
-  ventas: [
+  operacion: [
     { label: 'Ver Clientes', path: '/clientes', color: 'bg-teal-50 text-teal-700 border-teal-100 hover:bg-teal-100' },
+    { label: 'Mapa de clientes', path: '/mapa', color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
     { label: 'Abrir Ruta',   path: '/entregas', color: 'bg-green-50 text-green-700 border-green-100 hover:bg-green-100' },
     { label: 'Rutas',        path: '/rutas',    color: 'bg-pink-50 text-pink-700 border-pink-100 hover:bg-pink-100' },
   ],
-  distribuidor: [
+  produccion: [
+    { label: 'Ver Insumos',    path: '/insumos',    color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
+    { label: 'Ver Producción', path: '/produccion', color: 'bg-orange-50 text-orange-700 border-orange-100 hover:bg-orange-100' },
+  ],
+  vendedor: [
     { label: 'Mi Entrega Activa', path: '/entregas', color: 'bg-green-50 text-green-700 border-green-100 hover:bg-green-100' },
+    { label: 'Dar de alta un cliente', path: '/clientes', color: 'bg-teal-50 text-teal-700 border-teal-100 hover:bg-teal-100' },
+    { label: 'Mapa de mis clientes', path: '/mapa', color: 'bg-blue-50 text-blue-700 border-blue-100 hover:bg-blue-100' },
   ],
 }
 
@@ -77,7 +81,14 @@ export default function DashboardPage() {
 
         const [ins, prod, cli, ent] = results.map(r => r.status === 'fulfilled' ? r.value : null)
 
-        const bajos = ins ? ins.filter(i => Number(i.stock_actual) <= Number(i.stock_minimo)) : []
+        // Insumos y producto terminado por debajo de su mínimo
+        const bajo = x => Number(x.stock_minimo) > 0 && Number(x.stock_actual) <= Number(x.stock_minimo)
+        const bajos = [
+          ...(prod ?? []).filter(bajo).map(p => ({
+            ...p, tipo: 'Producto', detalle: [p.nombre, p.presentacion].filter(Boolean).join(' '), unidad: 'piezas',
+          })),
+          ...(ins ?? []).filter(bajo).map(i => ({ ...i, tipo: 'Insumo', detalle: i.nombre, unidad: i.unidad_medida })),
+        ]
 
         setStats({
           insumos:  ins  ? ins.length  : null,
@@ -203,20 +214,20 @@ export default function DashboardPage() {
                   </svg>
                 </div>
                 <p className="text-sm text-gray-500 font-medium">¡Todo en orden!</p>
-                <p className="text-xs text-gray-400 mt-1">Stock suficiente en todos los insumos</p>
+                <p className="text-xs text-gray-400 mt-1">Existencias suficientes de producto e insumos</p>
               </div>
             ) : (
               <>
                 <div className="px-4 py-3 border-b border-gray-50 flex items-center gap-2">
                   <div className="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div>
-                  <p className="text-xs font-semibold text-red-600">{alertas.length} insumo{alertas.length !== 1 ? 's' : ''} con stock bajo</p>
+                  <p className="text-xs font-semibold text-red-600">{alertas.length} con existencias bajas</p>
                 </div>
                 <ul className="divide-y divide-gray-50">
                   {alertas.slice(0, 6).map(i => (
-                    <li key={i.id} className="flex items-center justify-between px-4 py-3">
+                    <li key={`${i.tipo}-${i.id}`} className="flex items-center justify-between px-4 py-3">
                       <div>
-                        <p className="text-sm font-medium text-gray-800">{i.nombre}</p>
-                        <p className="text-xs text-gray-400">{i.unidad_medida}</p>
+                        <p className="text-sm font-medium text-gray-800">{i.detalle}</p>
+                        <p className="text-xs text-gray-400">{i.tipo} · {i.unidad}</p>
                       </div>
                       <div className="text-right">
                         <span className="text-sm font-bold text-red-500">{i.stock_actual}</span>

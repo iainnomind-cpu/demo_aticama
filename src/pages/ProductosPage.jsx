@@ -1,12 +1,21 @@
 import { useState, useEffect } from 'react'
 import { api } from '../services/apiClient'
 import { useAuth } from '../contexts/AuthContext'
+import EsquemaMayoreo from '../components/EsquemaMayoreo'
 
-const EMPTY = { marca_id: '', nombre: '', codigo_barras: '', precio_venta: 0, stock_actual: 0, stock_minimo: 0 }
+const EMPTY = {
+  marca_id: '', nombre: '', presentacion: '', piezas_por_caja: 1, codigo_barras: '',
+  precio_venta: 0, stock_actual: 0, stock_minimo: 0, vida_util_dias: 180,
+  precio_mayoreo: '', cajas_mayoreo: 10, precio_distribuidor: '',
+}
+
+function precioDe(p, tipo) {
+  return p.producto_precios?.find(pp => pp.tipo === tipo)
+}
 
 export default function ProductosPage() {
-  const { perfil } = useAuth()
-  const canEdit = perfil?.rol === 'admin' || perfil?.rol === 'cocina'
+  const { tieneRol } = useAuth()
+  const canEdit = tieneRol('dueno', 'administracion')
 
   const [productos, setProductos] = useState([])
   const [marcas, setMarcas] = useState([])
@@ -19,6 +28,7 @@ export default function ProductosPage() {
   const [saving, setSaving] = useState(false)
   const [nuevaMarca, setNuevaMarca] = useState('')
   const [showMarcaInput, setShowMarcaInput] = useState(false)
+  const [verMayoreo, setVerMayoreo] = useState(false)
 
   useEffect(() => { fetchData() }, [])
 
@@ -46,8 +56,14 @@ export default function ProductosPage() {
     setEditingId(null); setPanel(true)
   }
   function openEdit(p) {
-    setForm({ marca_id: p.marca_id, nombre: p.nombre, codigo_barras: p.codigo_barras || '',
-              precio_venta: p.precio_venta, stock_actual: p.stock_actual, stock_minimo: p.stock_minimo })
+    const mayoreo = precioDe(p, 'mayoreo')
+    const distribuidor = precioDe(p, 'distribuidor')
+    setForm({ marca_id: p.marca_id, nombre: p.nombre, presentacion: p.presentacion || '',
+              piezas_por_caja: p.piezas_por_caja ?? 1, codigo_barras: p.codigo_barras || '',
+              precio_venta: p.precio_venta, stock_actual: p.stock_actual, stock_minimo: p.stock_minimo,
+              vida_util_dias: p.vida_util_dias ?? '',
+              precio_mayoreo: mayoreo?.precio ?? '', cajas_mayoreo: mayoreo?.cajas_minimas ?? 10,
+              precio_distribuidor: distribuidor?.precio ?? '' })
     setEditingId(p.id); setPanel(true)
   }
   function closePanel() { setPanel(false); setEditingId(null); setForm(EMPTY) }
@@ -55,8 +71,16 @@ export default function ProductosPage() {
   async function handleSubmit(e) {
     e.preventDefault()
     setSaving(true); setError(null)
+    const { precio_mayoreo, cajas_mayoreo, precio_distribuidor, ...producto } = form
+    const body = {
+      ...producto,
+      precios: [
+        { tipo: 'mayoreo', precio: precio_mayoreo, cajas_minimas: cajas_mayoreo },
+        { tipo: 'distribuidor', precio: precio_distribuidor },
+      ],
+    }
     try {
-      editingId ? await api.put(`/productos/${editingId}`, form) : await api.post('/productos', form)
+      editingId ? await api.put(`/productos/${editingId}`, body) : await api.post('/productos', body)
       closePanel(); fetchData()
     } catch (e) { setError(e.message) }
     finally { setSaving(false) }
@@ -83,6 +107,7 @@ export default function ProductosPage() {
         </div>
         {canEdit && (
           <div className="flex items-center gap-2">
+            <button onClick={() => setVerMayoreo(!verMayoreo)} className="btn-secondary" aria-expanded={verMayoreo}>Mayoreo</button>
             <button onClick={() => setShowMarcaInput(!showMarcaInput)} className="btn-secondary flex items-center gap-2">
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A2 2 0 013 12V7a2 2 0 012-2z"/></svg>
               Marcas
@@ -95,13 +120,17 @@ export default function ProductosPage() {
         )}
       </div>
 
+      {verMayoreo && canEdit && <EsquemaMayoreo onCerrar={() => setVerMayoreo(false)} />}
+
       {/* Mini Marcas Panel */}
       {showMarcaInput && canEdit && (
         <div className="bg-white border-b border-gray-100 px-8 py-4">
           <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Marcas registradas</p>
           <div className="flex flex-wrap gap-2 mb-3">
             {marcas.map(m => (
-              <span key={m.id} className="badge-neutral text-xs px-3 py-1">{m.nombre}</span>
+              <span key={m.id} className="badge-neutral text-xs px-3 py-1">
+                {m.nombre}{m.empresas && m.empresas.nombre !== m.nombre ? ` · ${m.empresas.nombre}` : ''}
+              </span>
             ))}
             {marcas.length === 0 && <span className="text-gray-400 text-sm">Sin marcas registradas</span>}
           </div>
@@ -137,7 +166,7 @@ export default function ProductosPage() {
                   <tr>
                     <th className="th">Marca</th>
                     <th className="th">Producto</th>
-                    <th className="th">Precio venta</th>
+                    <th className="th">Precios</th>
                     <th className="th">Stock</th>
                     <th className="th">Estado</th>
                     {canEdit && <th className="th text-right">Acciones</th>}
@@ -152,10 +181,25 @@ export default function ProductosPage() {
                           <span className="badge-neutral">{p.marcas?.nombre}</span>
                         </td>
                         <td className="td">
-                          <p className="font-semibold text-gray-900">{p.nombre}</p>
-                          {p.codigo_barras && <p className="text-xs text-gray-400 font-mono mt-0.5">{p.codigo_barras}</p>}
+                          <p className="font-semibold text-gray-900">
+                            {p.nombre}{p.presentacion && <span className="font-normal text-gray-500"> · {p.presentacion}</span>}
+                          </p>
+                          <p className="text-xs text-gray-400 mt-0.5">
+                            Caja de {p.piezas_por_caja ?? 1} pzas
+                            {p.codigo_barras && <span className="font-mono"> · {p.codigo_barras}</span>}
+                          </p>
                         </td>
-                        <td className="td font-semibold text-gray-900">${Number(p.precio_venta).toFixed(2)}</td>
+                        <td className="td">
+                          <p className="font-semibold text-gray-900">${Number(p.precio_venta).toFixed(2)}</p>
+                          {precioDe(p, 'mayoreo') && (
+                            <p className="text-xs text-gray-500">
+                              Mayoreo ${Number(precioDe(p, 'mayoreo').precio).toFixed(2)} desde {precioDe(p, 'mayoreo').cajas_minimas} cajas
+                            </p>
+                          )}
+                          {precioDe(p, 'distribuidor') && (
+                            <p className="text-xs text-gray-500">Distribuidor ${Number(precioDe(p, 'distribuidor').precio).toFixed(2)}</p>
+                          )}
+                        </td>
                         <td className="td">
                           <span className={`font-semibold ${lowStock ? 'text-red-600' : 'text-gray-900'}`}>{p.stock_actual}</span>
                           <span className="text-gray-400 text-xs ml-1">/ mín {p.stock_minimo}</span>
@@ -215,16 +259,54 @@ export default function ProductosPage() {
                 <label className="label">Nombre del producto *</label>
                 <input className="input" required value={form.nombre} placeholder="Ej. Caldo de camarón 1L" onChange={e => setForm({...form, nombre: e.target.value})} />
               </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="label">Presentación</label>
+                  <input className="input" value={form.presentacion} placeholder="Ej. 180 ml" onChange={e => setForm({...form, presentacion: e.target.value})} />
+                </div>
+                <div>
+                  <label className="label">Piezas por caja *</label>
+                  <input className="input" type="number" step="1" min="1" required value={form.piezas_por_caja}
+                    onChange={e => setForm({...form, piezas_por_caja: parseInt(e.target.value)||1})} />
+                </div>
+              </div>
               <div>
                 <label className="label">Código de barras</label>
                 <input className="input" value={form.codigo_barras} placeholder="Opcional" onChange={e => setForm({...form, codigo_barras: e.target.value})} />
               </div>
-              <div>
-                <label className="label">Precio de venta *</label>
-                <div className="relative">
-                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">$</span>
-                  <input className="input pl-7" type="number" step="0.01" min="0" required value={form.precio_venta}
-                    onChange={e => setForm({...form, precio_venta: parseFloat(e.target.value)||0})} />
+
+              <div className="border-t border-gray-100 pt-4 space-y-3">
+                <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide">Precios por pieza</p>
+                <div>
+                  <label className="label">Menudeo (tiendita) *</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">$</span>
+                    <input className="input pl-7" type="number" step="0.01" min="0" required value={form.precio_venta}
+                      onChange={e => setForm({...form, precio_venta: parseFloat(e.target.value)||0})} />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="label">Mayoreo fijo</label>
+                    <div className="relative">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">$</span>
+                      <input className="input pl-7" type="number" step="0.01" min="0" value={form.precio_mayoreo} placeholder="Usa el esquema"
+                        onChange={e => setForm({...form, precio_mayoreo: e.target.value === '' ? '' : parseFloat(e.target.value)})} />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="label">Desde (cajas)</label>
+                    <input className="input" type="number" step="1" min="1" value={form.cajas_mayoreo} disabled={form.precio_mayoreo === ''}
+                      onChange={e => setForm({...form, cajas_mayoreo: parseInt(e.target.value)||1})} />
+                  </div>
+                </div>
+                <div>
+                  <label className="label">Distribuidor</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-sm">$</span>
+                    <input className="input pl-7" type="number" step="0.01" min="0" value={form.precio_distribuidor} placeholder="Sin precio de distribuidor"
+                      onChange={e => setForm({...form, precio_distribuidor: e.target.value === '' ? '' : parseFloat(e.target.value)})} />
+                  </div>
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -238,6 +320,12 @@ export default function ProductosPage() {
                   <input className="input" type="number" step="any" min="0" value={form.stock_minimo}
                     onChange={e => setForm({...form, stock_minimo: parseFloat(e.target.value)||0})} />
                 </div>
+              </div>
+              <div>
+                <label className="label" htmlFor="producto-vida">Vida útil (días)</label>
+                <input id="producto-vida" className="input" type="number" step="1" min="1" placeholder="Ej. 180" value={form.vida_util_dias}
+                  onChange={e => setForm({...form, vida_util_dias: e.target.value})} />
+                <p className="text-xs text-gray-400 mt-1">Cada lote que se produzca caduca a los N días. Vacío = sin caducidad.</p>
               </div>
             </form>
 

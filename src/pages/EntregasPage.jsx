@@ -2,14 +2,20 @@ import { useState, useEffect } from 'react'
 import { api } from '../services/apiClient'
 import { useAuth } from '../contexts/AuthContext'
 import { Link } from 'react-router-dom'
+import { nombreProducto } from '../utils/productos'
+import { asignarFEFO } from '../utils/lotes'
+
+const fechaCorta = f => new Date(`${f}T12:00:00`).toLocaleDateString('es-MX', { day: '2-digit', month: 'short', year: '2-digit' })
 
 export default function EntregasPage() {
-  const { perfil } = useAuth()
-  const isAdmin = perfil?.rol === 'admin' || perfil?.rol === 'ventas'
+  const { tieneRol } = useAuth()
+  const isAdmin = tieneRol('dueno', 'administracion', 'operacion')
 
   const [entregas, setEntregas] = useState([])
   const [rutas, setRutas] = useState([])
+  const [vendedores, setVendedores] = useState([])
   const [productos, setProductos] = useState([])
+  const [lotes, setLotes] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [panel, setPanel] = useState(false)
@@ -26,11 +32,11 @@ export default function EntregasPage() {
       const dataEntregas = await api.get('/entregas')
       setEntregas(dataEntregas)
       if (isAdmin) {
-        const [r, p] = await Promise.all([api.get('/rutas'), api.get('/productos')])
-        setRutas(r); setProductos(p)
+        const [r, p, v, l] = await Promise.all([api.get('/rutas'), api.get('/productos'), api.get('/usuarios/vendedores'), api.get('/lotes?articulo=producto').catch(() => [])])
+        setRutas(r); setProductos(p); setVendedores(v); setLotes(l)
         if (r.length > 0) setForm(f => ({ ...f, ruta_id: r[0].id }))
         if (p.length > 0) setNuevoProd(n => ({ ...n, producto_id: p[0].id }))
-        setForm(f => ({ ...f, distribuidor_id: perfil.id }))
+        if (v.length > 0) setForm(f => ({ ...f, distribuidor_id: f.distribuidor_id || v[0].id }))
       }
     } catch (e) { setError(e.message) }
     finally { setLoading(false) }
@@ -58,8 +64,10 @@ export default function EntregasPage() {
     finally { setSaving(false) }
   }
 
-  function getProdName(id) { return productos.find(x => x.id === id)?.nombre || '?' }
+  function getProdName(id) { return nombreProducto(productos.find(x => x.id === id)) }
   function getProdStock(id) { return productos.find(x => x.id === id)?.stock_actual ?? 0 }
+  // De qué lotes sale: primero lo que caduca antes (el servidor aplica lo mismo)
+  function sugerencia(d) { return asignarFEFO(lotes.filter(l => l.producto_id === d.producto_id), d.cantidad_asignada, getProdStock(d.producto_id)) }
 
   const enRuta = entregas.filter(e => e.estado === 'EN_RUTA')
   const cerradas = entregas.filter(e => e.estado !== 'EN_RUTA')
@@ -162,7 +170,7 @@ export default function EntregasPage() {
             <div className="panel-header">
               <div>
                 <p className="panel-title">Nueva entrega</p>
-                <p className="text-xs text-gray-400">Carga del camión distribudor</p>
+                <p className="text-xs text-gray-400">Carga de la camioneta del vendedor</p>
               </div>
               <button onClick={closePanel} className="btn-icon">
                 <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
@@ -170,6 +178,14 @@ export default function EntregasPage() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div>
+                <label className="label">Vendedor *</label>
+                {vendedores.length === 0
+                  ? <p className="text-xs text-amber-600 bg-amber-50 rounded p-2">No hay vendedores activos. El dueño los da de alta en Usuarios.</p>
+                  : <select className="input" value={form.distribuidor_id} onChange={e => setForm({...form, distribuidor_id: e.target.value})}>
+                      {vendedores.map(v => <option key={v.id} value={v.id}>{v.nombre}</option>)}
+                    </select>}
+              </div>
               <div>
                 <label className="label">Ruta asignada *</label>
                 {rutas.length === 0
@@ -183,7 +199,11 @@ export default function EntregasPage() {
                 <p className="label mb-3">Carga de productos ({detalles.length} artículos)</p>
                 <div className="flex gap-2 mb-3">
                   <select className="input-sm flex-1" value={nuevoProd.producto_id} onChange={e => setNuevoProd({...nuevoProd, producto_id: e.target.value})}>
-                    {productos.map(p => <option key={p.id} value={p.id}>{p.nombre} (Stock: {p.stock_actual})</option>)}
+                    {productos.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.marcas?.nombre} · {nombreProducto(p)} (Stock: {p.stock_actual})
+                      </option>
+                    ))}
                   </select>
                   <input className="input-sm w-20" type="number" min="1" placeholder="Cant." value={nuevoProd.cantidad_asignada || ''}
                     onChange={e => setNuevoProd({...nuevoProd, cantidad_asignada: Number(e.target.value)})} />
@@ -197,6 +217,16 @@ export default function EntregasPage() {
                         <div>
                           <p className="text-sm font-medium text-gray-800">{getProdName(d.producto_id)}</p>
                           <p className="text-xs text-gray-400">Stock: {getProdStock(d.producto_id)}</p>
+                          {(() => {
+                            const s = sugerencia(d)
+                            return (
+                              <p className={`text-xs ${s.faltan > 0 ? 'text-red-600' : 'text-teal-700'}`}>
+                                {s.faltan > 0
+                                  ? `Solo hay ${s.disponible} para cargar${s.caducadas > 0 ? ` (${s.caducadas} caducadas no salen)` : ''}`
+                                  : 'Sale de: ' + s.asignacion.map(a => a.codigo ? `lote ${a.codigo} (${a.cantidad}${a.caduca_en ? `, cad. ${fechaCorta(a.caduca_en)}` : ''})` : `sin lote (${a.cantidad})`).join(' · ')}
+                              </p>
+                            )
+                          })()}
                         </div>
                         <div className="flex items-center gap-3">
                           <span className="font-semibold text-sm">{d.cantidad_asignada} u.</span>
@@ -211,7 +241,7 @@ export default function EntregasPage() {
 
             <div className="px-5 py-4 border-t border-gray-100 flex gap-2">
               <button type="button" onClick={closePanel} className="btn-secondary flex-1">Cancelar</button>
-              <button onClick={handleSubmit} disabled={saving || rutas.length === 0 || detalles.length === 0} className="btn-primary flex-1">
+              <button onClick={handleSubmit} disabled={saving || rutas.length === 0 || vendedores.length === 0 || detalles.length === 0} className="btn-primary flex-1">
                 {saving ? 'Abriendo...' : 'Abrir entrega'}
               </button>
             </div>
@@ -239,7 +269,7 @@ function EntregaCard({ ent, active }) {
         <p className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Carga</p>
         {ent.entrega_detalle?.slice(0, 4).map(d => (
           <div key={d.id} className="flex justify-between text-sm">
-            <span className="text-gray-600 truncate">{d.productos?.nombre}</span>
+            <span className="text-gray-600 truncate">{nombreProducto(d.productos)}</span>
             <span className="font-medium text-gray-800 ml-2 flex-shrink-0">{d.cantidad_asignada} u.</span>
           </div>
         ))}

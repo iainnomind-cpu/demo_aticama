@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getEntregas, getEntregaById, createEntrega, registrarVenta, cerrarEntrega } from '../controllers/entregas_controller.js'
+import { getEntregas, getEntregaById, createEntrega, registrarVenta, registrarPedido, registrarAbonoRuta, registrarIncidencia, cerrarEntrega } from '../controllers/entregas_controller.js'
 import { authMiddleware } from '../middleware/authMiddleware.js'
 import { roleMiddleware } from '../middleware/roleMiddleware.js'
 
@@ -7,15 +7,18 @@ const router = Router()
 
 router.use(authMiddleware)
 
-// Distribuidores pueden ver sus entregas, Admin/Ventas ven todas (RLS)
-router.get('/', getEntregas)
-router.get('/:id', getEntregaById)
+// El vendedor ve sus entregas; dueño, administración y operación ven todas (RLS)
+router.get('/', roleMiddleware('dueno', 'administracion', 'operacion', 'vendedor'), getEntregas)
+router.get('/:id', roleMiddleware('dueno', 'administracion', 'operacion', 'vendedor'), getEntregaById)
 
-// Distribuidor registra venta
-router.post('/:id/ventas', roleMiddleware('distribuidor', 'admin'), registrarVenta)
+// El vendedor registra la venta en su entrega
+router.post('/:id/ventas', roleMiddleware('vendedor', 'dueno', 'operacion'), registrarVenta)
+router.post('/:id/pedidos', roleMiddleware('vendedor', 'dueno', 'operacion'), registrarPedido)
+router.post('/:id/abonos', roleMiddleware('vendedor', 'dueno', 'operacion'), registrarAbonoRuta)
+router.post('/:id/incidencias', roleMiddleware('vendedor', 'dueno', 'operacion'), registrarIncidencia)
 
-// Admin/Ventas abren y cierran rutas (cargan el camión y cobran el dinero)
-router.post('/', roleMiddleware('admin', 'ventas'), createEntrega)
-router.post('/:id/cerrar', roleMiddleware('admin', 'ventas'), cerrarEntrega)
+// Abren y cierran rutas (cargan la camioneta y cobran el dinero)
+router.post('/', roleMiddleware('dueno', 'administracion', 'operacion'), createEntrega)
+router.post('/:id/cerrar', roleMiddleware('dueno', 'administracion', 'operacion'), cerrarEntrega)
 
 export default router

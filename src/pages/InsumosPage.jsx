@@ -37,7 +37,7 @@ function EmptyState({ msg }) {
 
 // ── Formulario lateral ────────────────────────────────────────────
 function InsumoForm({ initial, onSave, onCancel, loading }) {
-  const empty = { nombre: '', unidad_medida: 'kg', stock_actual: 0, stock_minimo: 0, costo_unitario: 0 }
+  const empty = { nombre: '', unidad_medida: 'kg', stock_actual: 0, stock_minimo: 0, costo_unitario: 0, categoria: 'materia_prima', vida_util_dias: '' }
   const [form, setForm] = useState(initial || empty)
 
   useEffect(() => { setForm(initial || empty) }, [initial])
@@ -51,9 +51,26 @@ function InsumoForm({ initial, onSave, onCancel, loading }) {
         <input required className="input" value={form.nombre} onChange={e => set('nombre', e.target.value)} placeholder="Ej. Camarón fresco" />
       </div>
       <div>
+        <label className="block text-xs font-semibold text-gray-500 mb-1" htmlFor="insumo-categoria">Tipo</label>
+        <select id="insumo-categoria" className="input" value={form.categoria ?? 'materia_prima'} onChange={e => set('categoria', e.target.value)}>
+          <option value="materia_prima">Materia prima</option>
+          <option value="empaque">Empaque (envases, playo, sobres…)</option>
+          <option value="intermedio">Intermedio (pasta, salsa a granel)</option>
+        </select>
+      </div>
+      {form.categoria === 'intermedio' && (
+        <div>
+          <label className="block text-xs font-semibold text-gray-500 mb-1" htmlFor="insumo-vida">Dura (días)</label>
+          <input id="insumo-vida" type="number" min="1" step="1" className="input" placeholder="Ej. 30" value={form.vida_util_dias ?? ''} onChange={e => set('vida_util_dias', e.target.value)} />
+          <p className="text-xs text-gray-400 mt-1">Para la caducidad de cada lote que se produzca.</p>
+        </div>
+      )}
+      <div>
         <label className="block text-xs font-semibold text-gray-500 mb-1">Unidad de medida</label>
         <select className="input" value={form.unidad_medida} onChange={e => set('unidad_medida', e.target.value)}>
-          {['kg','g','l','ml','pieza','caja','bolsa','paquete'].map(u => <option key={u}>{u}</option>)}
+          {/* Conserva la unidad que ya tenga el insumo aunque no esté en la lista */}
+          {[...new Set([form.unidad_medida, 'kg', 'g', 'l', 'ml', 'pieza', 'rollo', 'caja', 'bolsa', 'paquete'].filter(Boolean))]
+            .map(u => <option key={u}>{u}</option>)}
         </select>
       </div>
       <div className="grid grid-cols-2 gap-3">
@@ -62,7 +79,7 @@ function InsumoForm({ initial, onSave, onCancel, loading }) {
           <input type="number" step="any" min="0" required className="input" value={form.stock_actual} onChange={e => set('stock_actual', parseFloat(e.target.value))} />
         </div>
         <div>
-          <label className="block text-xs font-semibold text-gray-500 mb-1">Stock mínimo</label>
+          <label className="block text-xs font-semibold text-gray-500 mb-1" title="En la misma unidad del insumo, por ejemplo kilos">Stock mínimo ({form.unidad_medida})</label>
           <input type="number" step="any" min="0" required className="input" value={form.stock_minimo} onChange={e => set('stock_minimo', parseFloat(e.target.value))} />
         </div>
       </div>
@@ -87,8 +104,8 @@ function InsumoForm({ initial, onSave, onCancel, loading }) {
 
 // ── Page principal ────────────────────────────────────────────────
 export default function InsumosPage() {
-  const { perfil } = useAuth()
-  const canEdit = ['admin', 'compras'].includes(perfil?.rol)
+  const { tieneRol } = useAuth()
+  const canEdit = tieneRol('dueno', 'administracion')
 
   const [insumos, setInsumos] = useState([])
   const [loading, setLoading] = useState(true)
@@ -186,7 +203,7 @@ export default function InsumosPage() {
                 <th className="text-left text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Unidad</th>
                 <th className="text-right text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Stock actual</th>
                 <th className="text-right text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Mínimo</th>
-                <th className="text-right text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Costo</th>
+                {canEdit && <th className="text-right text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Costo</th>}
                 <th className="text-center text-xs font-semibold text-gray-500 px-5 py-3 uppercase tracking-wider">Estado</th>
                 {canEdit && <th className="px-5 py-3" />}
               </tr>
@@ -199,13 +216,17 @@ export default function InsumosPage() {
               ) : (
                 filtered.map(insumo => (
                   <tr key={insumo.id} className="hover:bg-gray-50/60 transition-colors">
-                    <td className="px-5 py-3.5 text-sm font-medium text-gray-900">{insumo.nombre}</td>
+                    <td className="px-5 py-3.5 text-sm font-medium text-gray-900">
+                      {insumo.nombre}
+                      {insumo.categoria === 'empaque' && <span className="ml-2 text-[11px] font-medium px-1.5 py-0.5 rounded bg-sky-50 text-sky-700">Empaque</span>}
+                      {insumo.categoria === 'intermedio' && <span className="ml-2 text-[11px] font-medium px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">Intermedio</span>}
+                    </td>
                     <td className="px-5 py-3.5 text-sm text-gray-500">{insumo.unidad_medida}</td>
                     <td className={`px-5 py-3.5 text-sm font-semibold text-right ${insumo.stock_actual <= insumo.stock_minimo ? 'text-red-600' : 'text-gray-900'}`}>
                       {insumo.stock_actual}
                     </td>
                     <td className="px-5 py-3.5 text-sm text-gray-400 text-right">{insumo.stock_minimo}</td>
-                    <td className="px-5 py-3.5 text-sm text-gray-700 text-right">${Number(insumo.costo_unitario).toFixed(2)}</td>
+                    {canEdit && <td className="px-5 py-3.5 text-sm text-gray-700 text-right">${Number(insumo.costo_unitario).toFixed(2)}</td>}
                     <td className="px-5 py-3.5 text-center">{stockBadge(insumo)}</td>
                     {canEdit && (
                       <td className="px-5 py-3.5 text-right">

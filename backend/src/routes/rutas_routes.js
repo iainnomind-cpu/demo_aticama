@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getRutas, createRuta, deleteRuta } from '../controllers/rutas_controller.js'
+import { getRutas, createRuta, updateRuta, asignarClientes, deleteRuta } from '../controllers/rutas_controller.js'
 import { authMiddleware } from '../middleware/authMiddleware.js'
 import { roleMiddleware } from '../middleware/roleMiddleware.js'
 
@@ -7,11 +7,12 @@ const router = Router()
 
 router.use(authMiddleware)
 
-// Todos los roles de operación pueden ver las rutas (para combos, etc)
-router.get('/', getRutas)
+// Las rutas son compartidas entre las dos empresas
+router.get('/', roleMiddleware('dueno', 'administracion', 'operacion', 'vendedor'), getRutas)
 
-// Solo admin y ventas configuran el maestro de rutas
-router.post('/', roleMiddleware('admin', 'ventas'), createRuta)
-router.delete('/:id', roleMiddleware('admin', 'ventas'), deleteRuta)
+router.post('/', roleMiddleware('dueno', 'operacion'), createRuta)
+router.put('/:id', roleMiddleware('dueno', 'operacion'), updateRuta)
+router.post('/:id/clientes', roleMiddleware('dueno', 'operacion'), asignarClientes)
+router.delete('/:id', roleMiddleware('dueno', 'operacion'), deleteRuta)
 
 export default router

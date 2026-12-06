@@ -8,11 +8,17 @@ import produccionRoutes from './routes/produccion_routes.js'
 import clientesRoutes from './routes/clientes_routes.js'
 import rutasRoutes from './routes/rutas_routes.js'
 import entregasRoutes from './routes/entregas_routes.js'
+import usuariosRoutes from './routes/usuarios_routes.js'
+import empresasRoutes from './routes/empresas_routes.js'
+import alertasRoutes from './routes/alertas_routes.js'
+import cobranzaRoutes from './routes/cobranza_routes.js'
+import lotesRoutes from './routes/lotes_routes.js'
 
 const app = express()
 
 app.use(cors())
-app.use(express.json())
+// Las fotos de fachada llegan comprimidas en base64 (~200 KB); 3 MB da margen
+app.use(express.json({ limit: '3mb' }))
 
 // Health check
 app.get('/api/health', (_req, res) => res.json({ ok: true }))
@@ -25,7 +31,12 @@ app.use('/api/recetas', recetasRoutes)
 app.use('/api/produccion', produccionRoutes)
 app.use('/api/clientes', clientesRoutes)
 app.use('/api/rutas', rutasRoutes)
+app.use('/api/alertas', alertasRoutes)
+app.use('/api/cobranza', cobranzaRoutes)
+app.use('/api/lotes', lotesRoutes)
 app.use('/api/entregas', entregasRoutes)
+app.use('/api/usuarios', usuariosRoutes)
+app.use('/api/empresas', empresasRoutes)
 
 // Manejador de errores global
 app.use((err, _req, res, _next) => {

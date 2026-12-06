@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getMarcas, createMarca, getProductos, createProducto, updateProducto, deleteProducto } from '../controllers/productos_controller.js'
+import { getMarcas, createMarca, getProductos, createProducto, updateProducto, deleteProducto, getEscalas, guardarEscalas } from '../controllers/productos_controller.js'
 import { authMiddleware } from '../middleware/authMiddleware.js'
 import { roleMiddleware } from '../middleware/roleMiddleware.js'
 
@@ -7,14 +7,16 @@ const router = Router()
 
 router.use(authMiddleware)
 
-// Endpoints de lectura (permitidos para ventas, compras, admin, cocina)
-router.get('/marcas', roleMiddleware('admin', 'ventas', 'cocina', 'compras'), getMarcas)
-router.get('/', roleMiddleware('admin', 'ventas', 'cocina', 'compras'), getProductos)
+// Todos leen el catálogo de sus empresas (el vendedor lo necesita para vender)
+router.get('/marcas', getMarcas)
+router.get('/escalas', getEscalas)
+router.get('/', getProductos)
 
-// Endpoints de escritura (permitidos solo para admin y cocina)
-router.post('/marcas', roleMiddleware('admin', 'cocina'), createMarca)
-router.post('/', roleMiddleware('admin', 'cocina'), createProducto)
-router.put('/:id', roleMiddleware('admin', 'cocina'), updateProducto)
-router.delete('/:id', roleMiddleware('admin', 'cocina'), deleteProducto)
+// Catálogo y precios: dueño y administración
+router.post('/marcas', roleMiddleware('dueno', 'administracion'), createMarca)
+router.post('/', roleMiddleware('dueno', 'administracion'), createProducto)
+router.put('/escalas', roleMiddleware('dueno', 'administracion'), guardarEscalas)
+router.put('/:id', roleMiddleware('dueno', 'administracion'), updateProducto)
+router.delete('/:id', roleMiddleware('dueno', 'administracion'), deleteProducto)
 
 export default router
